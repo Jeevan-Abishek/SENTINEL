@@ -53,19 +53,20 @@ class SecondStageValidator:
         if not self.config.enabled:
             return True, "validation_disabled"
 
-        # 1. Box Area Sanity Check (filter tiny noise speckles / huge glares)
-        area = track.area
+        # 1. Box Area & Dimension Sanity Check (filter tiny noise speckles / huge glares)
+        w = max(0.0, float(getattr(track, "width", 0.0)))
+        h = max(0.0, float(getattr(track, "height", 0.0)))
+        if h <= 0.0 or w <= 0.0:
+            return False, "invalid_box_dimensions (width or height <= 0)"
+
+        area = float(getattr(track, "area", w * h))
         if area < self.config.min_box_area:
             return False, f"min_box_area ({area:.1f} < {self.config.min_box_area})"
         if area > self.config.max_box_area:
             return False, f"max_box_area ({area:.1f} > {self.config.max_box_area})"
 
         # 2. Aspect Ratio Sanity Check (w/h)
-        w = max(0.0, track.width)
-        h = max(0.0, track.height)
-        if h <= 0.0 or w <= 0.0:
-            return False, "invalid_box_dimensions (width or height <= 0)"
-        aspect_ratio = w / h
+        aspect_ratio = (w / h) if h > 0.0 else 0.0
         if aspect_ratio < self.config.min_aspect_ratio:
             return False, f"min_aspect_ratio ({aspect_ratio:.2f} < {self.config.min_aspect_ratio})"
         if aspect_ratio > self.config.max_aspect_ratio:
@@ -73,21 +74,30 @@ class SecondStageValidator:
 
         # 3. Minimum Hits / Temporal Confirmation
         # Requires at least min_hits detections before promoting from candidate to validated
-        if track.hits < self.config.min_hits:
-            return False, f"insufficient_hits ({track.hits} < {self.config.min_hits})"
+        hits = int(getattr(track, "hits", 1))
+        if hits < self.config.min_hits:
+            return False, f"insufficient_hits ({hits} < {self.config.min_hits})"
 
         # 4. Motion Consistency / Outlier Jump Gating
         # If track has recent centroid history, check if displacement is physically plausible
-        if hasattr(track, "centroid_history") and len(track.centroid_history) >= 2:
-            prev = np.array(track.centroid_history[-2])
-            curr = np.array(track.centroid_history[-1])
-            disp = float(np.linalg.norm(curr - prev))
-            if disp > self.config.max_velocity_jump:
-                return False, f"velocity_jump_outlier ({disp:.1f}px > {self.config.max_velocity_jump}px)"
+        if hasattr(track, "centroid_history") and track.centroid_history and len(track.centroid_history) >= 2:
+            p0 = track.centroid_history[-2]
+            p1 = track.centroid_history[-1]
+            if p0 and p1 and len(p0) >= 2 and len(p1) >= 2:
+                try:
+                    prev = np.array(p0[:2], dtype=np.float32)
+                    curr = np.array(p1[:2], dtype=np.float32)
+                    if not any(np.isnan(prev)) and not any(np.isnan(curr)) and not any(np.isinf(prev)) and not any(np.isinf(curr)):
+                        disp = float(np.linalg.norm(curr - prev))
+                        if disp > self.config.max_velocity_jump:
+                            return False, f"velocity_jump_outlier ({disp:.1f}px > {self.config.max_velocity_jump}px)"
+                except Exception:
+                    pass
 
         # 5. Confidence sanity check
-        if track.confidence < self.config.min_confidence:
-            return False, f"low_confidence ({track.confidence:.2f} < {self.config.min_confidence})"
+        conf = float(getattr(track, "confidence", 1.0))
+        if conf < self.config.min_confidence:
+            return False, f"low_confidence ({conf:.2f} < {self.config.min_confidence})"
 
         return True, "validated"
 

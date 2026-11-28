@@ -146,30 +146,45 @@ def evaluate_rule_condition(rule: AlertRule, assessment: RiskAssessment) -> bool
     Evaluate boolean rule condition against a structured RiskAssessment.
     Provides explainable triggers for reactive and predictive alerts.
     """
-    cond = rule.condition.lower().strip()
+    if assessment is None or rule is None:
+        return False
+
+    cond = str(rule.condition or "").lower().strip()
+    r_lvl = getattr(assessment, "risk_level", None)
+    if isinstance(r_lvl, RiskLevel):
+        r_lvl_val = r_lvl
+    else:
+        r_lvl_val = RiskLevel.from_str(r_lvl) if hasattr(RiskLevel, "from_str") else RiskLevel.SAFE
+
+    score = float(getattr(assessment, "risk_score", 0.0) or 0.0)
+    factors = getattr(assessment, "factors", []) or []
 
     if cond == "risk_level_critical":
-        return assessment.risk_level == RiskLevel.CRITICAL
+        return r_lvl_val == RiskLevel.CRITICAL
     elif cond == "risk_level_warning":
-        return assessment.risk_level in [RiskLevel.WARNING, RiskLevel.CRITICAL]
+        return r_lvl_val in [RiskLevel.WARNING, RiskLevel.CRITICAL]
     elif cond == "risk_score_above_70":
-        return assessment.risk_score >= 70.0
+        return score >= 70.0
     elif cond == "risk_score_above_50":
-        return assessment.risk_score >= 50.0
+        return score >= 50.0
     elif cond == "any_factor_critical":
-        return any(f.score >= 80.0 for f in assessment.factors)
+        return any(float(getattr(f, "score", 0.0) or 0.0) >= 80.0 for f in factors)
     elif cond == "predictive_early_warning":
-        pred_f = next((f for f in assessment.factors if f.name == "predictive_5min"), None)
+        pred_f = next((f for f in factors if getattr(f, "name", "") == "predictive_5min"), None)
+        p_sc = float(getattr(pred_f, "score", 0.0) or 0.0) if pred_f else 0.0
+        p_val = float(getattr(pred_f, "value", 0.0) or 0.0) if pred_f else 0.0
         return (
             getattr(assessment, "is_early_warning", False)
-            or (pred_f is not None and (pred_f.score >= 50.0 or pred_f.value >= 3.0))
+            or (pred_f is not None and (p_sc >= 50.0 or p_val >= 3.0))
         )
     elif cond == "bottleneck_compression":
-        bn_f = next((f for f in assessment.factors if f.name == "bottleneck"), None)
-        return bn_f is not None and bn_f.score >= 70.0
+        bn_f = next((f for f in factors if getattr(f, "name", "") == "bottleneck"), None)
+        bn_sc = float(getattr(bn_f, "score", 0.0) or 0.0) if bn_f else 0.0
+        return bn_f is not None and bn_sc >= 70.0
     elif cond == "counter_flow_conflict":
-        fl_f = next((f for f in assessment.factors if f.name in ["flow", "movement"]), None)
-        return fl_f is not None and fl_f.score >= 65.0
+        fl_f = next((f for f in factors if getattr(f, "name", "") in ["flow", "movement"]), None)
+        fl_sc = float(getattr(fl_f, "score", 0.0) or 0.0) if fl_f else 0.0
+        return fl_f is not None and fl_sc >= 65.0
     return False
 
 
@@ -241,6 +256,18 @@ STATE_PRESENTATION_METADATA: Dict[str, Dict[str, Any]] = {
         "priority": 1,
         "description": "Elevated density / inflow surplus or 0-5 min predictive congestion surge",
     },
+    "alert": {
+        "state": RiskLevel.CRITICAL,
+        "label": "ALERT",
+        "color": "#C62828",          # High-Contrast Alert Crimson
+        "bg_color": "#FFEBEE",       # Light Crimson
+        "border_color": "#C62828",
+        "pill_class": "status-critical",
+        "badge_text": "🚨 ALERT",
+        "icon": "🚨",
+        "priority": 2,
+        "description": "Active crowd safety alert requiring immediate operator acknowledgment and response",
+    },
     "critical": {
         "state": RiskLevel.CRITICAL,
         "label": "CRITICAL",
@@ -253,6 +280,18 @@ STATE_PRESENTATION_METADATA: Dict[str, Dict[str, Any]] = {
         "priority": 2,
         "description": "Severe physical crowd compression, gate bottleneck, or safety breach",
     },
+    "emergency": {
+        "state": RiskLevel.CRITICAL,
+        "label": "EMERGENCY",
+        "color": "#B71C1C",          # Deep Emergency Crimson
+        "bg_color": "#FFCDD2",       # Light Crimson
+        "border_color": "#B71C1C",
+        "pill_class": "status-critical",
+        "badge_text": "🚨 EMERGENCY",
+        "icon": "🚨",
+        "priority": 3,
+        "description": "Critical crowd safety breach requiring immediate steward evacuation or emergency bypass release",
+    },
 }
 
 
@@ -261,14 +300,23 @@ def get_state_presentation(level: Any) -> Dict[str, Any]:
     Retrieve standardized Eco-Safety presentation metadata for a risk level or state string.
     Guarantees non-null dictionary output with label, colors, pill_class, and icon.
     """
+    if level is None:
+        return STATE_PRESENTATION_METADATA["safe"]
+
     if isinstance(level, RiskLevel):
         key = level.value.lower()
     else:
         key = str(level).lower().strip()
-        if "crit" in key:
+        if "emerg" in key:
+            key = "emergency"
+        elif "crit" in key or "severe" in key:
             key = "critical"
-        elif "warn" in key:
+        elif "alert" in key:
+            key = "alert"
+        elif "warn" in key or "high" in key or "elevat" in key:
             key = "warning"
+        elif "safe" in key or "norm" in key or "nominal" in key or "ok" in key:
+            key = "safe"
         else:
             key = "safe"
 
@@ -301,8 +349,30 @@ def classify_risk_state(
     Classify a continuous risk score (0-100) into canonical SAFE / WARNING / CRITICAL states
     with hysteresis buffer and optional confirmation gating to eliminate state flickering.
     """
+    import numpy as np
+
     h_buf = max(0.0, float(hysteresis_buffer))
-    score = float(risk_score)
+    try:
+        f = float(risk_score)
+        score = f if np.isfinite(f) else 0.0
+    except (TypeError, ValueError):
+        score = 0.0
+    score = max(0.0, min(100.0, score))
+
+    try:
+        w_thresh = float(warning_threshold)
+        w_thresh = w_thresh if np.isfinite(w_thresh) else 60.0
+    except (TypeError, ValueError):
+        w_thresh = 60.0
+
+    try:
+        c_thresh = float(critical_threshold)
+        c_thresh = c_thresh if np.isfinite(c_thresh) else 80.0
+    except (TypeError, ValueError):
+        c_thresh = 80.0
+
+    if w_thresh > c_thresh:
+        w_thresh, c_thresh = c_thresh, w_thresh
 
     # Normalize previous state
     prev = None
@@ -310,10 +380,10 @@ def classify_risk_state(
         if isinstance(previous_state, RiskLevel):
             prev = previous_state
         else:
-            s = str(previous_state).lower()
-            if "crit" in s:
+            s = str(previous_state).lower().strip()
+            if "crit" in s or "emerg" in s or "alert" in s or "severe" in s:
                 prev = RiskLevel.CRITICAL
-            elif "warn" in s:
+            elif "warn" in s or "high" in s or "elevat" in s:
                 prev = RiskLevel.WARNING
             else:
                 prev = RiskLevel.SAFE
@@ -321,10 +391,10 @@ def classify_risk_state(
     # 1. Previous state was CRITICAL
     if prev == RiskLevel.CRITICAL:
         # Step-down threshold requires dropping by at least hysteresis_buffer
-        step_down_thresh = critical_threshold - h_buf
+        step_down_thresh = c_thresh - h_buf
         if score < step_down_thresh:
             if consecutive_confirmations >= required_deescalation_frames:
-                if score < (warning_threshold - h_buf):
+                if score < (w_thresh - h_buf):
                     return RiskLevel.SAFE
                 return RiskLevel.WARNING
             return RiskLevel.CRITICAL
@@ -332,9 +402,9 @@ def classify_risk_state(
 
     # 2. Previous state was WARNING
     if prev == RiskLevel.WARNING:
-        if score >= critical_threshold:
+        if score >= c_thresh:
             return RiskLevel.CRITICAL
-        step_down_thresh = warning_threshold - h_buf
+        step_down_thresh = w_thresh - h_buf
         if score < step_down_thresh:
             if consecutive_confirmations >= required_deescalation_frames:
                 return RiskLevel.SAFE
@@ -342,9 +412,9 @@ def classify_risk_state(
         return RiskLevel.WARNING
 
     # 3. Previous state was SAFE or uninitialized
-    if score >= critical_threshold:
+    if score >= c_thresh:
         return RiskLevel.CRITICAL
-    if score >= warning_threshold or is_early_warning:
+    if score >= w_thresh or is_early_warning:
         return RiskLevel.WARNING
     return RiskLevel.SAFE
 
@@ -356,18 +426,39 @@ def filter_items_by_state(
 ) -> List[Dict[str, Any]]:
     """
     Filter list of dictionary objects (e.g. zones or alerts) by canonical state.
-    Accepts filter strings such as 'ALL', 'CRITICAL', 'WARNING', 'SAFE' (and with emoji prefixes).
+    Accepts filter strings such as 'ALL', 'CRITICAL', 'WARNING', 'SAFE', 'ALERT' (and with emoji prefixes).
     """
-    filt = filter_state.upper().strip()
-    if filt in ["ALL", "", "ALL ZONES", "ALL STATES"]:
+    if not items:
+        return []
+
+    filt = str(filter_state or "ALL").upper().strip()
+    if filt in ["ALL", "", "ALL ZONES", "ALL STATES", "ALL QUEUE", "🌐 ALL QUEUE"] or "ALL" in filt:
         return list(items)
 
-    target = "CRITICAL" if "CRIT" in filt else ("WARNING" if "WARN" in filt else ("SAFE" if "SAFE" in filt else filt))
     matched = []
     for it in items:
-        raw_val = str(it.get(state_key, it.get("risk_level", it.get("status", it.get("state", "SAFE"))))).upper().strip()
-        if target in raw_val:
+        if it is None:
+            continue
+        if hasattr(it, "get"):
+            raw_val = str(it.get(state_key, it.get("risk_level", it.get("status", it.get("state", "SAFE")))) or "SAFE").upper().strip()
+        else:
+            raw_val = str(getattr(it, state_key, getattr(it, "risk_level", getattr(it, "status", getattr(it, "state", "SAFE")))) or "SAFE").upper().strip()
+
+        if "CRIT" in filt or "EMERG" in filt:
+            if "CRIT" in raw_val or "EMERG" in raw_val or "ALERT" in raw_val:
+                matched.append(it)
+        elif "ALERT" in filt:
+            if "ALERT" in raw_val or "CRIT" in raw_val or "EMERG" in raw_val or "WARN" in raw_val:
+                matched.append(it)
+        elif "WARN" in filt:
+            if "WARN" in raw_val and not ("CRIT" in raw_val or "EMERG" in raw_val):
+                matched.append(it)
+        elif "SAFE" in filt:
+            if "SAFE" in raw_val or "NORM" in raw_val or "NOMINAL" in raw_val:
+                matched.append(it)
+        elif filt in raw_val:
             matched.append(it)
+
     return matched
 
 
@@ -376,18 +467,33 @@ def summarize_state_counts(
     state_key: str = "risk_status",
 ) -> Dict[str, int]:
     """
-    Summarize counts of items across total, safe, warning, and critical states.
-    Returns: {'total': N, 'safe': S, 'warning': W, 'critical': C}
+    Summarize counts of items across total, safe, warning, critical, and active alert states.
+    Returns: {'total': N, 'safe': S, 'warning': W, 'critical': C, 'alert': A}
     """
-    counts = {"total": len(items), "safe": 0, "warning": 0, "critical": 0}
+    counts = {"total": 0, "safe": 0, "warning": 0, "critical": 0, "alert": 0}
+    if not items:
+        return counts
+
     for it in items:
-        raw_val = str(it.get(state_key, it.get("risk_level", it.get("status", it.get("state", "SAFE"))))).upper().strip()
-        if "CRIT" in raw_val:
+        if it is None:
+            continue
+        counts["total"] += 1
+        if hasattr(it, "get"):
+            raw_val = str(it.get(state_key, it.get("risk_level", it.get("status", it.get("state", "SAFE")))) or "SAFE").upper().strip()
+        else:
+            raw_val = str(getattr(it, state_key, getattr(it, "risk_level", getattr(it, "status", getattr(it, "state", "SAFE")))) or "SAFE").upper().strip()
+
+        if "CRIT" in raw_val or "EMERG" in raw_val:
+            counts["critical"] += 1
+            counts["alert"] += 1
+        elif "ALERT" in raw_val:
+            counts["alert"] += 1
             counts["critical"] += 1
         elif "WARN" in raw_val:
             counts["warning"] += 1
         else:
             counts["safe"] += 1
+
     return counts
 
 

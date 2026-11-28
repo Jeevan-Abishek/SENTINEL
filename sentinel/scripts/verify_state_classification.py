@@ -330,6 +330,141 @@ def test_risk_engine_integration():
     print("  ✓ RiskEngine integration passed!")
 
 
+def test_safe_warning_alert_edge_cases():
+    print("[TEST 9] SAFE / WARNING / ALERT Edge Cases & Boundary Conditions...")
+    import math
+
+    # 1. Exact Boundary Conditions
+    # Exactly on warning threshold (60.0) -> WARNING
+    assert classify_risk_state(60.0) == RiskLevel.WARNING, "Exact boundary 60.0 must be WARNING"
+    # Just below warning threshold (59.99) -> SAFE
+    assert classify_risk_state(59.99) == RiskLevel.SAFE, "59.99 must be SAFE"
+    # Exactly on critical threshold (80.0) -> CRITICAL
+    assert classify_risk_state(80.0) == RiskLevel.CRITICAL, "Exact boundary 80.0 must be CRITICAL"
+    # Just below critical threshold (79.99) -> WARNING
+    assert classify_risk_state(79.99) == RiskLevel.WARNING, "79.99 must be WARNING"
+
+    # 2. RiskLevel.from_str() robustness
+    assert RiskLevel.from_str("ALERT") == RiskLevel.CRITICAL, "ALERT string must map to CRITICAL"
+    assert RiskLevel.from_str("alert") == RiskLevel.CRITICAL, "alert string must map to CRITICAL"
+    assert RiskLevel.from_str("EMERGENCY") == RiskLevel.CRITICAL, "EMERGENCY string must map to CRITICAL"
+    assert RiskLevel.from_str("warning") == RiskLevel.WARNING, "warning string must map to WARNING"
+    assert RiskLevel.from_str("high") == RiskLevel.WARNING, "high string must map to WARNING"
+    assert RiskLevel.from_str("safe") == RiskLevel.SAFE, "safe string must map to SAFE"
+    assert RiskLevel.from_str(None) == RiskLevel.SAFE, "None must map to SAFE"
+    assert RiskLevel.from_str("") == RiskLevel.SAFE, "Empty string must map to SAFE"
+
+    # 3. get_state_presentation() robustness
+    alert_meta = get_state_presentation("ALERT")
+    assert alert_meta["label"] == "ALERT", "ALERT metadata label must be ALERT"
+    assert alert_meta["icon"] == "🚨", "ALERT icon must be 🚨"
+    assert alert_meta["pill_class"] == "status-critical", "ALERT pill_class must be status-critical"
+
+    emerg_meta = get_state_presentation("EMERGENCY")
+    assert emerg_meta["label"] == "EMERGENCY"
+
+    assert get_state_presentation(None)["label"] == "SAFE"
+    assert get_state_presentation("")["label"] == "SAFE"
+
+    # 4. Bad / Extreme numeric values in classify_risk_state
+    assert classify_risk_state(-15.0) == RiskLevel.SAFE, "Negative risk score must clamp safely to SAFE"
+    assert classify_risk_state(999.0) == RiskLevel.CRITICAL, "Super-high score must clamp safely to CRITICAL"
+    assert classify_risk_state(float("nan")) == RiskLevel.SAFE, "NaN score must safely evaluate to SAFE"
+    assert classify_risk_state(float("inf")) == RiskLevel.SAFE, "Inf score must safely evaluate to SAFE"
+
+    # 5. previous_state with 'ALERT' string maintains hysteresis
+    h_state = classify_risk_state(risk_score=78.0, previous_state="ALERT")
+    assert h_state == RiskLevel.CRITICAL, f"Expected CRITICAL holding for previous_state='ALERT' at score 78.0, got {h_state}"
+
+    # 6. summarize_state_counts with ALERT items (NEVER counts as safe)
+    mixed_items = [
+        {"id": "a1", "status": "ALERT"},
+        {"id": "a2", "risk_level": "alert"},
+        {"id": "a3", "status": "SAFE"},
+        {"id": "a4", "risk_level": "warning"},
+    ]
+    counts = summarize_state_counts(mixed_items)
+    assert counts["alert"] == 2, f"Expected 2 alerts, got {counts['alert']}"
+    assert counts["critical"] == 2, f"Expected 2 criticals, got {counts['critical']}"
+    assert counts["safe"] == 1, f"Expected 1 safe, got {counts['safe']}"
+    assert counts["warning"] == 1, f"Expected 1 warning, got {counts['warning']}"
+
+    # 7. filter_items_by_state with ALERT
+    filtered_alerts = filter_items_by_state(mixed_items, "ALERT")
+    assert len(filtered_alerts) == 3, f"Expected 3 non-safe items in ALERT filter, got {len(filtered_alerts)}"
+
+    print("  ✓ SAFE / WARNING / ALERT edge cases & boundary conditions passed!")
+
+
+def test_alert_lifecycle_and_deduplication():
+    print("[TEST 10] Alert Lifecycle & Cooldown Deduplication...")
+    from sentinel.app.alerts.manager import EarlyWarningAlertManager, EarlyWarningConfig
+    from sentinel.app.alerts.early_warning import EarlyWarningProjection, EarlyWarningAccuracyStatus, EarlyWarningSeverity
+
+    cfg = EarlyWarningConfig(cooldown_seconds=30.0)
+    mgr = EarlyWarningAlertManager(cfg)
+
+    t0 = 1000.0
+    proj1 = EarlyWarningProjection(
+        zone_id="gate_north",
+        timestamp=t0,
+        projected_density_5min=4.2,
+        estimated_lead_minutes=4.0,
+        confidence_score=0.88,
+        accuracy_status=EarlyWarningAccuracyStatus.HIGH_CONFIDENCE,
+        is_early_warning=True,
+        severity=EarlyWarningSeverity.WARNING,
+        primary_driver="density_slope",
+        reason="Surge approaching gate",
+        steward_action="Regulate turnstiles",
+    )
+
+    alert1 = mgr.process_projection(proj1)
+    assert alert1 is not None, "Alert 1 must be emitted"
+    assert alert1.status == "ACTIVE"
+    assert not alert1.acknowledged
+
+    # Immediate second call for same zone -> updates existing, does not create duplicate
+    proj2 = EarlyWarningProjection(
+        zone_id="gate_north",
+        timestamp=t0 + 5.0,
+        projected_density_5min=4.4,
+        estimated_lead_minutes=3.8,
+        confidence_score=0.90,
+        accuracy_status=EarlyWarningAccuracyStatus.HIGH_CONFIDENCE,
+        is_early_warning=True,
+        severity=EarlyWarningSeverity.CRITICAL,
+        primary_driver="density_slope",
+        reason="Updated surge",
+        steward_action="Open auxiliary egress",
+    )
+    alert2 = mgr.process_projection(proj2)
+    assert alert2 is not None
+    assert alert2.id == alert1.id, "Must update existing active alert, not spawn duplicate"
+    assert alert2.severity == EarlyWarningSeverity.CRITICAL
+
+    # Acknowledge
+    assert mgr.acknowledge_alert(alert1.id, operator_id="OP-TEST-01")
+    assert alert1.acknowledged is True
+    assert alert1.status == "ACKNOWLEDGED"
+
+    # Resolve
+    assert mgr.resolve_alert(alert1.id, operator_id="OP-TEST-01")
+    assert alert1.resolved is True
+    assert alert1.status == "RESOLVED"
+    assert alert1.id not in mgr.active_alerts
+
+    # Keyword argument flexibility test (safe against TypeError)
+    alert_kw = mgr.process_projection(
+        projection=3.5,
+        zone_id="scene_overall",
+        current_density=2.0,
+        timestamp=t0 + 40.0,
+    )
+    # Shouldn't raise TypeError
+    print("  ✓ Alert lifecycle, deduplication, and keyword flexibility passed!")
+
+
 def test_performance_microbenchmark():
     print("[TEST 8] Performance Micro-Benchmark (10,000 iterations)...")
     start = time.perf_counter()
@@ -359,6 +494,8 @@ if __name__ == "__main__":
     test_filtering_and_summaries()
     test_risk_engine_integration()
     test_performance_microbenchmark()
+    test_safe_warning_alert_edge_cases()
+    test_alert_lifecycle_and_deduplication()
     print("=" * 60)
     print("ALL TESTS PASSED SUCCESSFULLY! (Zero errors, high throughput)")
     print("=" * 60)

@@ -19,7 +19,7 @@ except ImportError:
 class KalmanBoxTracker:
     count = 0
 
-    def __init__(self, bbox: np.ndarray, track_id: Optional[int] = None):
+    def __init__(self, bbox: np.ndarray, track_id: Optional[int] = None, confidence: float = 1.0):
         if not HAS_FILTERPY:
             raise TrackerInitError("filterpy is required for KalmanBoxTracker. Use LightweightFallbackTracker instead.")
 
@@ -58,6 +58,7 @@ class KalmanBoxTracker:
         self.age = 0
         self.history = []
         self.state = "active"
+        self.confidence = float(confidence)
 
     def _convert_bbox_to_z(self, bbox: np.ndarray) -> np.ndarray:
         w = bbox[2] - bbox[0]
@@ -75,12 +76,14 @@ class KalmanBoxTracker:
         y2 = x[1] + h / 2.0
         return np.array([x1, y1, x2, y2]).reshape((1, 4))
 
-    def update(self, bbox: np.ndarray):
+    def update(self, bbox: np.ndarray, confidence: Optional[float] = None):
         self.time_since_update = 0
         self.hits += 1
         self.hit_streak += 1
         self.kf.update(self._convert_bbox_to_z(bbox))
         self.state = "active"
+        if confidence is not None:
+            self.confidence = float(confidence)
 
     def predict(self):
         if (self.kf.x[6] + self.kf.x[2]) <= 0:
@@ -142,7 +145,8 @@ class ByteTrack:
                 matched_track_indices = set()
                 for det_idx, track_idx in matches:
                     track = self.tracked_tracks[track_idx]
-                    track.update(high_conf_dets[det_idx])
+                    score = float(high_conf_scores[det_idx]) if len(high_conf_scores) > det_idx else 1.0
+                    track.update(high_conf_dets[det_idx], score)
                     activated_tracks.append(track)
                     matched_track_indices.add(track_idx)
 
@@ -166,15 +170,20 @@ class ByteTrack:
             matched_high_conf_indices = set()
             
             all_lost_candidates = []
+            all_lost_candidate_scores = []
             if len(unmatched_dets) > 0 and len(high_conf_dets) > 0:
                 unmatched_high_conf = high_conf_dets[unmatched_dets]
+                unmatched_high_scores = high_conf_scores[unmatched_dets]
                 if len(unmatched_high_conf) > 0:
                     all_lost_candidates.append(unmatched_high_conf)
+                    all_lost_candidate_scores.append(unmatched_high_scores)
             if len(low_conf_dets) > 0:
                 all_lost_candidates.append(low_conf_dets)
+                all_lost_candidate_scores.append(low_conf_scores)
 
             if all_lost_candidates and len(self.lost_tracks) > 0:
                 lost_candidate_dets = np.vstack(all_lost_candidates) if len(all_lost_candidates) > 1 else all_lost_candidates[0]
+                lost_candidate_scores = np.concatenate(all_lost_candidate_scores) if len(all_lost_candidate_scores) > 1 else all_lost_candidate_scores[0]
                 iou_matrix = self._iou_matrix(lost_candidate_dets, self.lost_tracks)
                 matches, unmatched_dets_lost, unmatched_tracks_lost = self._hungarian_match(
                     iou_matrix, 0.5
@@ -182,7 +191,8 @@ class ByteTrack:
 
                 for det_idx, track_idx in matches:
                     track = self.lost_tracks[track_idx]
-                    track.update(lost_candidate_dets[det_idx])
+                    score = float(lost_candidate_scores[det_idx]) if len(lost_candidate_scores) > det_idx else None
+                    track.update(lost_candidate_dets[det_idx], score)
                     track.state = "active"
                     refind_tracks.append(track)
                     if det_idx < len(unmatched_dets):
@@ -195,7 +205,8 @@ class ByteTrack:
             # Create new tracks from remaining unmatched high confidence detections
             for det_idx in unmatched_dets:
                 if det_idx not in matched_high_conf_indices:
-                    new_track = KalmanBoxTracker(high_conf_dets[det_idx], self._next_id)
+                    score = float(high_conf_scores[det_idx]) if len(high_conf_scores) > det_idx else 1.0
+                    new_track = KalmanBoxTracker(high_conf_dets[det_idx], self._next_id, score)
                     self._next_id += 1
                     activated_tracks.append(new_track)
 
@@ -268,23 +279,17 @@ class ByteTrack:
             row_ind, col_ind = linear_sum_assignment(cost_matrix)
 
             matches = []
-            unmatched_dets = []
-            unmatched_tracks = []
+            matched_rows = set()
+            matched_cols = set()
 
             for r, c in zip(row_ind, col_ind):
                 if iou_matrix[r, c] >= thresh:
                     matches.append((r, c))
-                else:
-                    unmatched_dets.append(r)
-                    unmatched_tracks.append(c)
+                    matched_rows.add(r)
+                    matched_cols.add(c)
 
-            for r in range(iou_matrix.shape[0]):
-                if r not in [m[0] for m in matches]:
-                    unmatched_dets.append(r)
-
-            for c in range(iou_matrix.shape[1]):
-                if c not in [m[1] for m in matches]:
-                    unmatched_tracks.append(c)
+            unmatched_dets = [r for r in range(iou_matrix.shape[0]) if r not in matched_rows]
+            unmatched_tracks = [c for c in range(iou_matrix.shape[1]) if c not in matched_cols]
 
             return matches, unmatched_dets, unmatched_tracks
         else:
@@ -333,7 +338,7 @@ class LightweightBoxTracker:
     """Pure NumPy constant-velocity box tracker without external C++ dependencies."""
     count = 0
 
-    def __init__(self, bbox: np.ndarray, track_id: Optional[int] = None):
+    def __init__(self, bbox: np.ndarray, track_id: Optional[int] = None, confidence: float = 1.0):
         self.bbox = np.array(bbox, dtype=np.float32).flatten()
         self.velocity = np.zeros(2, dtype=np.float32)
         self.time_since_update = 0
@@ -345,6 +350,7 @@ class LightweightBoxTracker:
         self.age = 0
         self.history = [self.bbox.reshape((1, 4))]
         self.state = "active"
+        self.confidence = float(confidence)
 
     def predict(self) -> np.ndarray:
         self.bbox[0] += self.velocity[0]
@@ -358,7 +364,7 @@ class LightweightBoxTracker:
         self.history.append(self.bbox.reshape((1, 4)))
         return self.history[-1]
 
-    def update(self, bbox: np.ndarray):
+    def update(self, bbox: np.ndarray, confidence: Optional[float] = None):
         new_bbox = np.array(bbox, dtype=np.float32).flatten()
         old_cx = (self.bbox[0] + self.bbox[2]) / 2.0
         old_cy = (self.bbox[1] + self.bbox[3]) / 2.0
@@ -373,6 +379,8 @@ class LightweightBoxTracker:
         self.hits += 1
         self.hit_streak += 1
         self.state = "active"
+        if confidence is not None:
+            self.confidence = float(confidence)
         self.history.append(self.bbox.reshape((1, 4)))
 
     def get_state(self) -> np.ndarray:
@@ -410,6 +418,7 @@ class LightweightFallbackTracker:
         if len(detections) > 0:
             mask = scores >= self.config.track_thresh
             valid_dets = detections[mask]
+            valid_scores = scores[mask] if len(scores) == len(detections) else np.ones(len(valid_dets), dtype=np.float32)
 
             unmatched_dets = list(range(len(valid_dets)))
             if len(self.tracked_tracks) > 0 and len(valid_dets) > 0:
@@ -419,7 +428,8 @@ class LightweightFallbackTracker:
 
                 for d_idx, t_idx in matches:
                     track = self.tracked_tracks[t_idx]
-                    track.update(valid_dets[d_idx])
+                    score = float(valid_scores[d_idx]) if len(valid_scores) > d_idx else 1.0
+                    track.update(valid_dets[d_idx], score)
                     activated_tracks.append(track)
 
                 for t_idx in unmatched_tracks:
@@ -439,6 +449,7 @@ class LightweightFallbackTracker:
             matched_lost = set()
             if len(self.lost_tracks) > 0 and len(unmatched_dets) > 0:
                 unmatched_det_boxes = valid_dets[unmatched_dets]
+                unmatched_det_scores = valid_scores[unmatched_dets]
                 lost_boxes = np.array([t.get_state() for t in self.lost_tracks])
                 iou_mat_lost = ByteTrack._batch_iou(self, unmatched_det_boxes, lost_boxes)
                 matches_l, un_d_l, un_t_l = ByteTrack._greedy_match(iou_mat_lost, 0.5)
@@ -446,7 +457,8 @@ class LightweightFallbackTracker:
                 used_det_indices = set()
                 for d_sub_idx, l_idx in matches_l:
                     track = self.lost_tracks[l_idx]
-                    track.update(unmatched_det_boxes[d_sub_idx])
+                    score = float(unmatched_det_scores[d_sub_idx]) if len(unmatched_det_scores) > d_sub_idx else 1.0
+                    track.update(unmatched_det_boxes[d_sub_idx], score)
                     track.state = "active"
                     activated_tracks.append(track)
                     matched_lost.add(l_idx)
@@ -466,7 +478,8 @@ class LightweightFallbackTracker:
 
             # Any still unmatched detections create new tracks
             for d_idx in unmatched_dets:
-                new_track = LightweightBoxTracker(valid_dets[d_idx], self._next_id)
+                score = float(valid_scores[d_idx]) if len(valid_scores) > d_idx else 1.0
+                new_track = LightweightBoxTracker(valid_dets[d_idx], self._next_id, score)
                 self._next_id += 1
                 activated_tracks.append(new_track)
 

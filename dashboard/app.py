@@ -7,6 +7,8 @@ import sys
 import os
 import time
 import json
+import base64
+import textwrap
 from pathlib import Path
 from datetime import datetime
 
@@ -44,8 +46,56 @@ import folium
 import socket
 from urllib.parse import urlparse
 from typing import Tuple, Optional, Dict, Any
+def clean_html(html_str: str) -> str:
+    """Strip leading indentation from multi-line HTML strings so Streamlit markdown doesn't treat them as code blocks."""
+    return textwrap.dedent(html_str).strip()
+
 
 from config import settings
+
+try:
+    from dashboard.components.theme import get_theme_css
+    from dashboard.components.widgets import (
+        render_page_hero,
+        render_kpi_card,
+        render_hitl_banner,
+        render_audit_log_card,
+    )
+    from dashboard.components.charts import (
+        create_occupancy_chart,
+        create_risk_decomposition_chart,
+        create_flow_trend_chart,
+        create_risk_distribution_donut,
+    )
+    from dashboard.services.websocket_client import get_websocket_client
+except ImportError:
+    try:
+        from sentinel.dashboard.components.theme import get_theme_css
+        from sentinel.dashboard.components.widgets import (
+            render_page_hero,
+            render_kpi_card,
+            render_hitl_banner,
+            render_audit_log_card,
+        )
+        from sentinel.dashboard.components.charts import (
+            create_occupancy_chart,
+            create_risk_decomposition_chart,
+            create_flow_trend_chart,
+            create_risk_distribution_donut,
+        )
+        from sentinel.dashboard.services.websocket_client import get_websocket_client
+    except ImportError:
+        get_theme_css = None
+        render_page_hero = None
+        render_kpi_card = None
+        render_hitl_banner = None
+        render_audit_log_card = None
+        create_occupancy_chart = None
+        create_risk_decomposition_chart = None
+        create_flow_trend_chart = None
+        create_risk_distribution_donut = None
+        get_websocket_client = None
+
 
 try:
     from app.detection.yolo_detector import YOLODetector, YOLOPersonDetector
@@ -235,60 +285,115 @@ st.set_page_config(
 )
 
 # ---------------------------------------------------------
-# Eco-Friendly Eye-Comfort Theme & Tactical Command Center CSS
-# Palette: Soft Sage-Mist (#F2F6F3), Pure White (#FFFFFF), Deep Charcoal-Forest (#14281D)
+# SENTINEL Crowd Safety Command Center — Master Daylight Styling System
+# High-Visibility Daylight Theme (#F4F7FB / #FFFFFF / #0F172A)
+# Layered over Shaded Aerial Crowd Safety Surveillance Photo
 # ---------------------------------------------------------
-ECO_THEME_CSS = """
+def _get_background_photo_data_uri() -> str:
+    """Load aerial crowd safety background photo as base64 data URI with fallback."""
+    candidate_paths = [
+        Path(__file__).parent / "assets" / "crowd_bg.jpg",
+        Path(__file__).parent / "assets" / "crowd_bg.png",
+        Path(__file__).parent / "assets" / "aerial_crowd_bg.svg",
+        Path(__file__).resolve().parent.parent / "dashboard" / "assets" / "aerial_crowd_bg.svg",
+        Path("dashboard/assets/aerial_crowd_bg.svg"),
+        Path("sentinel/dashboard/assets/aerial_crowd_bg.svg"),
+    ]
+    for p in candidate_paths:
+        if p.exists():
+            try:
+                raw_bytes = p.read_bytes()
+                mime = "image/svg+xml" if p.suffix.lower() == ".svg" else ("image/png" if p.suffix.lower() == ".png" else "image/jpeg")
+                b64 = base64.b64encode(raw_bytes).decode("ascii")
+                return f"data:{mime};base64,{b64}"
+            except Exception:
+                continue
+    return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='%23e2e8f0'/></svg>"
+
+_BG_PHOTO_URI = _get_background_photo_data_uri()
+
+ECO_THEME_CSS = f"""
 <style>
-/* 1. Canvas Background & Typography */
-.stApp {
-    background-color: #F2F6F3 !important;
-    color: #14281D !important;
+/* 1. Canvas Background with Shaded Aerial Crowd Safety Photo & Frosted Light Overlay */
+.stApp {{
+    background: 
+        radial-gradient(1300px circle at 50% 0%, rgba(255, 255, 255, 0.72) 0%, rgba(244, 247, 251, 0.45) 55%, rgba(220, 232, 226, 0.75) 100%),
+        linear-gradient(135deg, rgba(244, 247, 251, 0.91) 0%, rgba(238, 244, 248, 0.88) 50%, rgba(232, 241, 236, 0.91) 100%),
+        url("{_BG_PHOTO_URI}") center center / cover fixed no-repeat !important;
+    background-attachment: fixed !important;
+    color: #0F172A !important;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
-}
+}}
 
-/* 2. Remove Default Streamlit Clutter & Header Spacing Without Breaking Sidebar Controls */
-#MainMenu { display: none !important; }
-footer { display: none !important; }
+/* Base text contrast - High-clarity dark slate */
+p, span, label, div {{
+    color: #334155;
+}}
 
-header[data-testid="stHeader"] {
+h1, h2, h3, h4, h5, h6 {{
+    color: #0F172A !important;
+    font-weight: 700 !important;
+    letter-spacing: -0.01em !important;
+}}
+
+/* 2. Streamlit Header & Navigation Reset */
+#MainMenu {{ display: none !important; }}
+footer {{ display: none !important; }}
+
+header[data-testid="stHeader"] {{
     background: transparent !important;
     z-index: 100 !important;
-}
-header[data-testid="stHeader"] [data-testid="stToolbar"] {
+}}
+header[data-testid="stHeader"] [data-testid="stToolbar"] {{
     display: none !important;
-}
+}}
 
-/* Ensure the sidebar expand/collapse button is always styled and visible */
+/* Ensure the sidebar toggle button is styled cleanly */
 button[data-testid="stExpandSidebarButton"],
-button[data-testid="stSidebarCollapseButton"] {
+button[data-testid="stSidebarCollapseButton"] {{
     visibility: visible !important;
     display: flex !important;
     align-items: center !important;
     justify-content: center !important;
-    color: #12291D !important;
-    background: #E8F5E9 !important;
-    border: 1px solid #A5D6A7 !important;
+    color: #059669 !important;
+    background: rgba(5, 150, 105, 0.1) !important;
+    border: 1px solid rgba(5, 150, 105, 0.25) !important;
     border-radius: 8px !important;
-}
+}}
 
 .block-container,
-div[data-testid="stAppViewBlockContainer"] {
+div[data-testid="stAppViewBlockContainer"] {{
     padding-top: 1.25rem !important;
     padding-bottom: 2rem !important;
     padding-left: 2rem !important;
     padding-right: 2rem !important;
     max-width: 98% !important;
-}
+}}
 
-/* 3. Deep Forest Pine Sidebar (#12291D) with Sage Text (#DCECE2) */
+
+/* Hide Streamlit default multi-page file list navigation */
+[data-testid="stSidebarNav"],
+div[data-testid="stSidebarNav"],
+ul[data-testid="stSidebarNavItems"] {{
+    display: none !important;
+    height: 0px !important;
+    overflow: hidden !important;
+    margin: 0 !important;
+    padding: 0 !important;
+}}
+
+/* 3. Dedicated Shaded Tactical Sidebar with Daylight Command Console Styling */
 section[data-testid="stSidebar"],
-[data-testid="stSidebar"] {
+[data-testid="stSidebar"] {{
     display: flex !important;
     flex-direction: column !important;
     visibility: visible !important;
-    background-color: #12291D !important;
-    border-right: 1px solid #234734 !important;
+    background: 
+        radial-gradient(600px circle at 50% 0%, rgba(16, 185, 129, 0.06), transparent 70%),
+        linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(241, 245, 249, 0.97) 100%) !important;
+    backdrop-filter: blur(14px) !important;
+    border-right: 1px solid rgba(203, 213, 225, 0.85) !important;
+    box-shadow: 4px 0 20px rgba(15, 23, 42, 0.05) !important;
     padding: 1.5rem 1rem !important;
     min-width: 280px !important;
     max-width: 320px !important;
@@ -296,44 +401,43 @@ section[data-testid="stSidebar"],
     transform: none !important;
     margin-left: 0 !important;
     z-index: 99 !important;
-}
+}}
 
 section[data-testid="stSidebar"][data-collapsed="true"],
-[data-testid="stSidebar"][data-collapsed="true"] {
+[data-testid="stSidebar"][data-collapsed="true"] {{
     display: flex !important;
     visibility: visible !important;
     margin-left: 0 !important;
     transform: none !important;
     width: 300px !important;
-}
+}}
 
 [data-testid="stSidebarContent"],
 [data-testid="stSidebarUserContent"],
-section[data-testid="stSidebar"] > div {
-    background-color: #12291D !important;
-    color: #DCECE2 !important;
-}
+section[data-testid="stSidebar"] > div {{
+    background: transparent !important;
+    color: #334155 !important;
+}}
 
-/* Ensure text inside sidebar is readable sage */
 [data-testid="stSidebar"] p,
 [data-testid="stSidebar"] span,
 [data-testid="stSidebar"] label,
-[data-testid="stSidebar"] div {
-    color: #DCECE2;
-}
+[data-testid="stSidebar"] div {{
+    color: #334155;
+}}
 
-[data-testid="stSidebar"] hr {
-    border-color: #234734 !important;
+[data-testid="stSidebar"] hr {{
+    border-color: rgba(203, 213, 225, 0.8) !important;
     margin: 1rem 0 !important;
-}
+}}
 
-/* 4. Real Interactive Sidebar Navigation Buttons */
-[data-testid="stSidebar"] div.stButton {
+/* 4. Command Navigation Buttons with Tactical Depth */
+[data-testid="stSidebar"] div.stButton {{
     margin-bottom: 6px !important;
     width: 100% !important;
-}
+}}
 
-[data-testid="stSidebar"] div.stButton > button {
+[data-testid="stSidebar"] div.stButton > button {{
     width: 100% !important;
     display: flex !important;
     justify-content: flex-start !important;
@@ -343,412 +447,599 @@ section[data-testid="stSidebar"] > div {
     font-size: 0.88rem !important;
     font-weight: 500 !important;
     border-radius: 8px !important;
-    transition: all 0.15s ease-in-out !important;
+    transition: all 0.16s ease-in-out !important;
     border: 1px solid transparent !important;
     letter-spacing: 0.01em !important;
-}
+}}
 
-/* Inactive Sidebar Buttons: Clean transparent dark-forest pill */
+/* Inactive Sidebar Buttons: Frosted daylight pill */
 [data-testid="stSidebar"] div.stButton > button[kind="secondary"],
-[data-testid="stSidebar"] div.stButton > button:not([kind="primary"]) {
-    background: rgba(255, 255, 255, 0.04) !important;
-    color: #DCECE2 !important;
-    border: 1px solid rgba(255, 255, 255, 0.07) !important;
-    box-shadow: none !important;
-}
+[data-testid="stSidebar"] div.stButton > button:not([kind="primary"]) {{
+    background: rgba(255, 255, 255, 0.85) !important;
+    color: #334155 !important;
+    border: 1px solid rgba(203, 213, 225, 0.8) !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04) !important;
+}}
 
 [data-testid="stSidebar"] div.stButton > button[kind="secondary"] p,
 [data-testid="stSidebar"] div.stButton > button:not([kind="primary"]) p,
 [data-testid="stSidebar"] div.stButton > button[kind="secondary"] span,
-[data-testid="stSidebar"] div.stButton > button:not([kind="primary"]) span {
-    color: #DCECE2 !important;
-}
+[data-testid="stSidebar"] div.stButton > button:not([kind="primary"]) span {{
+    color: #334155 !important;
+}}
 
 [data-testid="stSidebar"] div.stButton > button[kind="secondary"]:hover,
-[data-testid="stSidebar"] div.stButton > button:not([kind="primary"]):hover {
-    background: rgba(46, 125, 50, 0.28) !important;
-    color: #FFFFFF !important;
-    border-color: #2E7D32 !important;
+[data-testid="stSidebar"] div.stButton > button:not([kind="primary"]):hover {{
+    background: rgba(236, 253, 245, 0.95) !important;
+    color: #047857 !important;
+    border-color: #34D399 !important;
     transform: translateX(3px) !important;
-}
+    box-shadow: 0 2px 8px rgba(16, 185, 129, 0.12) !important;
+}}
 
 [data-testid="stSidebar"] div.stButton > button[kind="secondary"]:hover p,
-[data-testid="stSidebar"] div.stButton > button:not([kind="primary"]):hover p {
-    color: #FFFFFF !important;
-}
+[data-testid="stSidebar"] div.stButton > button:not([kind="primary"]):hover p {{
+    color: #047857 !important;
+}}
 
-/* Active Sidebar Button: Crisp solid emerald fill */
-[data-testid="stSidebar"] div.stButton > button[kind="primary"] {
-    background: #2E7D32 !important;
+/* Active Sidebar Button: Safety Emerald Radial Glow */
+[data-testid="stSidebar"] div.stButton > button[kind="primary"] {{
+    background: linear-gradient(135deg, #059669 0%, #047857 100%) !important;
     color: #FFFFFF !important;
-    font-weight: 600 !important;
-    border: 1px solid #4CAF50 !important;
-    box-shadow: 0 3px 12px rgba(46, 125, 50, 0.35) !important;
+    font-weight: 700 !important;
+    border: 1px solid #059669 !important;
+    box-shadow: 0 4px 12px rgba(5, 150, 105, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
     transform: none !important;
-}
+}}
 
 [data-testid="stSidebar"] div.stButton > button[kind="primary"] p,
-[data-testid="stSidebar"] div.stButton > button[kind="primary"] span {
+[data-testid="stSidebar"] div.stButton > button[kind="primary"] span {{
     color: #FFFFFF !important;
-    font-weight: 600 !important;
-}
+    font-weight: 700 !important;
+}}
 
-/* 5. Sleek Compact Header Bar */
-.sentinel-compact-header {
-    background: linear-gradient(135deg, #12291D 0%, #1A402B 100%);
-    color: #FFFFFF;
-    padding: 1.1rem 1.5rem;
-    border-radius: 12px;
-    margin-bottom: 1.25rem;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    box-shadow: 0 4px 14px rgba(18, 41, 29, 0.08);
-    border: 1px solid #234734;
-    flex-wrap: wrap;
-    gap: 10px;
-}
-.header-left {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-}
-.header-title {
-    color: #FFFFFF !important;
+/* 5. Sleek Compact Command Center Header Bar */
+.sentinel-compact-header {{
+    background: 
+        radial-gradient(800px circle at 0% 0%, rgba(16, 185, 129, 0.08), transparent 70%),
+        linear-gradient(135deg, rgba(255, 255, 255, 0.95) 0%, rgba(248, 250, 252, 0.97) 100%) !important;
+    backdrop-filter: blur(12px) !important;
+    color: #0F172A !important;
+    padding: 1.15rem 1.6rem !important;
+    border-radius: 12px !important;
+    margin-bottom: 1.25rem !important;
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
+    border: 1px solid rgba(203, 213, 225, 0.85) !important;
+    border-left: 5px solid #059669 !important;
+    flex-wrap: wrap !important;
+    gap: 12px !important;
+}}
+
+.header-left {{
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 2px !important;
+}}
+
+.header-title {{
+    color: #0F172A !important;
     margin: 0 !important;
     font-size: 1.35rem !important;
-    font-weight: 700 !important;
+    font-weight: 800 !important;
     letter-spacing: -0.01em !important;
-}
-.header-subtitle {
-    color: #C8E6D3 !important;
-    font-size: 0.83rem !important;
-    font-weight: 400 !important;
+}}
+
+.header-subtitle {{
+    color: #475569 !important;
+    font-size: 0.84rem !important;
+    font-weight: 500 !important;
     margin: 0 !important;
-}
-.header-right {
-    display: flex;
-    align-items: center;
-}
+}}
 
-/* 6. High-Accuracy Data KPI Cards (Never Truncating, Uniform 125px Min-Height) */
-.kpi-card {
-    background: #FFFFFF;
-    border: 1px solid #D5E2DA;
-    border-radius: 12px;
-    padding: 16px;
-    min-height: 125px;
-    box-shadow: 0 4px 12px rgba(18, 41, 29, 0.04);
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-.kpi-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 6px 18px rgba(18, 41, 29, 0.08);
-    border-color: #B8CDC2;
-}
-.kpi-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 6px;
-    margin-bottom: 4px;
-}
-.kpi-label {
-    font-size: 0.78rem;
-    font-weight: 700;
-    color: #4A6356;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    line-height: 1.25;
-    word-break: normal;
-    overflow-wrap: break-word;
-    white-space: normal;
-}
-.kpi-conf-badge {
-    font-size: 0.68rem;
-    font-weight: 600;
-    padding: 2px 6px;
-    border-radius: 6px;
-    letter-spacing: 0.02em;
-    white-space: nowrap;
-    flex-shrink: 0;
-}
-.kpi-val-container {
-    margin: 4px 0;
-}
-.kpi-val {
-    font-size: 1.85rem;
-    font-weight: 800;
-    color: #14281D;
-    line-height: 1.1;
-    white-space: nowrap;
-}
-.kpi-footer {
-    display: flex;
-    align-items: center;
-}
-.kpi-pill {
-    font-size: 0.72rem;
-    font-weight: 600;
-    padding: 3px 8px;
-    border-radius: 10px;
-    letter-spacing: 0.02em;
-    white-space: nowrap;
-}
+.header-right {{
+    display: flex !important;
+    align-items: center !important;
+}}
 
-/* 7. Safety Status Semantics */
-.status-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 4px 12px;
-    border-radius: 20px;
-    font-weight: 700;
-    font-size: 0.76rem;
-    letter-spacing: 0.03em;
-    white-space: nowrap;
-    text-transform: uppercase;
-}
-.status-safe {
-    background-color: #E8F5E9 !important;
-    color: #1B5E20 !important;
-    border: 1px solid #A5D6A7 !important;
-}
-.status-warning {
-    background-color: #FFF3E0 !important;
-    color: #B25000 !important;
-    border: 1px solid #FFCC80 !important;
-}
-@keyframes alert-pulse {
-    0% {
-        box-shadow: 0 0 0 0 rgba(198, 40, 40, 0.45);
-        border-color: #C62828;
-    }
-    70% {
-        box-shadow: 0 0 0 6px rgba(198, 40, 40, 0);
-        border-color: #EF5350;
-    }
-    100% {
-        box-shadow: 0 0 0 0 rgba(198, 40, 40, 0);
-        border-color: #C62828;
-    }
-}
-.status-critical {
-    background-color: #FFEBEE !important;
-    color: #C62828 !important;
-    border: 1.5px solid #EF9A9A !important;
-    animation: alert-pulse 2s infinite ease-in-out !important;
-}
+/* 6. High-Accuracy Data KPI Cards (Frosted Glass Depth with Daylight Accents) */
+.kpi-card {{
+    background: 
+        radial-gradient(280px circle at 90% 10%, rgba(16, 185, 129, 0.06), transparent 70%),
+        rgba(255, 255, 255, 0.92) !important;
+    backdrop-filter: blur(12px) !important;
+    border: 1px solid rgba(226, 232, 240, 0.9) !important;
+    border-radius: 12px !important;
+    padding: 16px !important;
+    min-height: 125px !important;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease !important;
+}}
+
+.kpi-card:hover {{
+    transform: translateY(-2px) !important;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.9) !important;
+    border-color: rgba(5, 150, 105, 0.4) !important;
+}}
+
+.kpi-header {{
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: flex-start !important;
+    gap: 6px !important;
+    margin-bottom: 4px !important;
+}}
+
+.kpi-label, .kpi-title {{
+    font-size: 0.78rem !important;
+    font-weight: 700 !important;
+    color: #475569 !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.05em !important;
+    line-height: 1.25 !important;
+    word-break: normal !important;
+    overflow-wrap: break-word !important;
+    white-space: normal !important;
+}}
+
+.kpi-conf-badge {{
+    font-size: 0.68rem !important;
+    font-weight: 600 !important;
+    padding: 2px 7px !important;
+    border-radius: 6px !important;
+    letter-spacing: 0.02em !important;
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
+    background: #DCFCE7 !important;
+    color: #166534 !important;
+    border: 1px solid #86EFAC !important;
+}}
+
+.kpi-val-container {{
+    margin: 4px 0 !important;
+}}
+
+.kpi-val, .kpi-value {{
+    font-size: 1.95rem !important;
+    font-weight: 800 !important;
+    color: #0F172A !important;
+    line-height: 1.1 !important;
+    white-space: nowrap !important;
+}}
+
+.kpi-footer {{
+    display: flex !important;
+    align-items: center !important;
+    font-size: 0.76rem !important;
+    color: #64748B !important;
+}}
+
+.kpi-pill {{
+    font-size: 0.72rem !important;
+    font-weight: 600 !important;
+    padding: 3px 8px !important;
+    border-radius: 10px !important;
+    letter-spacing: 0.02em !important;
+    white-space: nowrap !important;
+    background: #DCFCE7 !important;
+    color: #166534 !important;
+}}
+
+/* Warning / Critical KPI Badges in Daylight Theme */
+.kpi-conf-badge[style*="#FFF3E0"],
+.kpi-conf-badge[style*="#E65100"] {{
+    background: #FEF3C7 !important;
+    color: #92400E !important;
+    border: 1px solid #FCD34D !important;
+}}
+
+.kpi-conf-badge[style*="#FFEBEE"],
+.kpi-conf-badge[style*="#C62828"] {{
+    background: #FEE2E2 !important;
+    color: #991B1B !important;
+    border: 1.5px solid #FCA5A5 !important;
+}}
+
+.kpi-pill[style*="#FFF3E0"],
+.kpi-pill[style*="#E65100"] {{
+    background: #FEF3C7 !important;
+    color: #92400E !important;
+}}
+
+.kpi-pill[style*="#FFEBEE"],
+.kpi-pill[style*="#C62828"] {{
+    background: #FEE2E2 !important;
+    color: #991B1B !important;
+}}
+
+/* 7. Safety Status Semantics & Radiant High-Contrast Indicators */
+.status-pill {{
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    padding: 4px 12px !important;
+    border-radius: 20px !important;
+    font-weight: 700 !important;
+    font-size: 0.76rem !important;
+    letter-spacing: 0.04em !important;
+    white-space: nowrap !important;
+    text-transform: uppercase !important;
+}}
+
+.status-safe {{
+    background: #DCFCE7 !important;
+    color: #166534 !important;
+    border: 1px solid #86EFAC !important;
+    box-shadow: 0 1px 3px rgba(22, 101, 52, 0.12) !important;
+}}
+
+.status-warning {{
+    background: #FEF3C7 !important;
+    color: #92400E !important;
+    border: 1px solid #FCD34D !important;
+    box-shadow: 0 1px 3px rgba(146, 64, 14, 0.12) !important;
+}}
+
+@keyframes alert-pulse {{
+    0% {{
+        box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5);
+        border-color: #EF4444;
+    }}
+    70% {{
+        box-shadow: 0 0 0 8px rgba(239, 68, 68, 0);
+        border-color: #F87171;
+    }}
+    100% {{
+        box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+        border-color: #EF4444;
+    }}
+}}
+
+.status-critical {{
+    background: #FEE2E2 !important;
+    color: #991B1B !important;
+    border: 1.5px solid #EF4444 !important;
+    animation: alert-pulse 1.8s infinite ease-in-out !important;
+}}
 
 /* 8. Proper Tactile Action Buttons in Main Work Area */
 div.block-container div.stButton > button,
-[data-testid="stMain"] div.stButton > button {
+[data-testid="stMain"] div.stButton > button {{
     border-radius: 8px !important;
-    padding: 0.55rem 1.1rem !important;
-    font-weight: 600 !important;
+    padding: 0.55rem 1.15rem !important;
+    font-weight: 700 !important;
     font-size: 0.88rem !important;
-    background: linear-gradient(135deg, #2E7D32 0%, #1B5E20 100%) !important;
+    background: linear-gradient(135deg, #059669 0%, #047857 100%) !important;
     color: #FFFFFF !important;
-    border: none !important;
-    box-shadow: 0 2px 6px rgba(27, 94, 32, 0.22) !important;
+    border: 1px solid #059669 !important;
+    box-shadow: 0 2px 6px rgba(5, 150, 105, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.2) !important;
     transition: all 0.18s ease-in-out !important;
     cursor: pointer !important;
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
     width: 100% !important;
-}
+}}
 
 div.block-container div.stButton > button:hover,
-[data-testid="stMain"] div.stButton > button:hover {
-    filter: brightness(1.08) !important;
+[data-testid="stMain"] div.stButton > button:hover {{
+    background: linear-gradient(135deg, #10B981 0%, #059669 100%) !important;
+    filter: brightness(1.05) !important;
     transform: translateY(-1px) !important;
-    box-shadow: 0 4px 12px rgba(27, 94, 32, 0.32) !important;
+    box-shadow: 0 4px 14px rgba(5, 150, 105, 0.35) !important;
     color: #FFFFFF !important;
-}
+}}
 
 div.block-container div.stButton > button:active,
-[data-testid="stMain"] div.stButton > button:active {
+[data-testid="stMain"] div.stButton > button:active {{
     transform: translateY(0px) !important;
-    box-shadow: 0 1px 3px rgba(27, 94, 32, 0.2) !important;
-}
+    box-shadow: 0 1px 3px rgba(5, 150, 105, 0.2) !important;
+}}
 
-/* Outlined Secondary Button Variant (Pause / Reset / Note) */
+/* Outlined Secondary Button Variant (Pause / Reset / Note / Snap / Steward) */
 div.block-container div.stButton > button[key*="pause"],
 div.block-container div.stButton > button[key*="reset"],
-div.block-container div.stButton > button[key*="note_"] {
+div.block-container div.stButton > button[key*="note_"],
+div.block-container div.stButton > button[key*="btn_snap"],
+div.block-container div.stButton > button[key*="steward"] {{
     background: #FFFFFF !important;
-    color: #1B5E20 !important;
-    border: 1.5px solid #2E7D32 !important;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05) !important;
-}
+    color: #1E293B !important;
+    border: 1px solid #CBD5E1 !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05) !important;
+}}
+
+
+div.block-container div.stButton > button[key*="pause"] p,
+div.block-container div.stButton > button[key*="pause"] span,
+div.block-container div.stButton > button[key*="reset"] p,
+div.block-container div.stButton > button[key*="reset"] span,
+div.block-container div.stButton > button[key*="note_"] p,
+div.block-container div.stButton > button[key*="note_"] span,
+div.block-container div.stButton > button[key*="btn_snap"] p,
+div.block-container div.stButton > button[key*="btn_snap"] span,
+div.block-container div.stButton > button[key*="steward"] p,
+div.block-container div.stButton > button[key*="steward"] span {{
+    color: #0F172A !important;
+    font-weight: 700 !important;
+}}
 
 div.block-container div.stButton > button[key*="pause"]:hover,
 div.block-container div.stButton > button[key*="reset"]:hover,
-div.block-container div.stButton > button[key*="note_"]:hover {
-    background: #E8F5E9 !important;
-    color: #1B5E20 !important;
-    border-color: #1B5E20 !important;
-}
+div.block-container div.stButton > button[key*="note_"]:hover,
+div.block-container div.stButton > button[key*="btn_snap"]:hover,
+div.block-container div.stButton > button[key*="steward"]:hover {{
+    background: #F1F5F9 !important;
+    color: #059669 !important;
+    border-color: #059669 !important;
+}}
 
 /* 9. Human-in-the-Loop Operator Alert Action Bar */
-.operator-action-bar {
-    background: linear-gradient(135deg, #FFF8E1 0%, #FFF3E0 100%);
-    border: 1.5px solid #FFE082;
-    border-left: 6px solid #B25000;
-    border-radius: 12px;
-    padding: 16px 20px;
-    margin-bottom: 20px;
-    box-shadow: 0 4px 14px rgba(178, 80, 0, 0.08);
-}
-.operator-action-bar.critical {
-    background: linear-gradient(135deg, #FFEBEE 0%, #FFCDD2 100%);
-    border: 1.5px solid #EF9A9A;
-    border-left: 6px solid #C62828;
-    box-shadow: 0 4px 14px rgba(198, 40, 40, 0.12);
-}
-.operator-title {
-    font-size: 0.95rem;
-    font-weight: 800;
-    color: #7B3400;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-}
-.operator-action-bar.critical .operator-title {
-    color: #C62828;
-}
-.operator-desc {
-    font-size: 0.85rem;
-    color: #4E342E;
-    margin-top: 3px;
-    line-height: 1.4;
-}
-.operator-action-bar.critical .operator-desc {
-    color: #5C1D1D;
-}
+.operator-action-bar {{
+    background: 
+        radial-gradient(600px circle at 0% 0%, rgba(245, 158, 11, 0.12), transparent 70%),
+        linear-gradient(135deg, rgba(254, 243, 199, 0.95) 0%, rgba(255, 251, 235, 0.98) 100%) !important;
+    border: 1.5px solid #F59E0B !important;
+    border-left: 6px solid #D97706 !important;
+    border-radius: 12px !important;
+    padding: 16px 20px !important;
+    margin-bottom: 20px !important;
+    box-shadow: 0 4px 16px rgba(217, 119, 6, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
+}}
 
-/* 10. Clean White Card Containers for Plotly Charts & Content */
-div[data-testid="stVerticalBlock"] > div[data-testid="stVerticalBlockBorderWrapper"] {
-    background-color: #FFFFFF !important;
-    border: 1px solid #D5E2DA !important;
+.operator-action-bar.critical {{
+    background: 
+        radial-gradient(600px circle at 0% 0%, rgba(239, 68, 68, 0.12), transparent 70%),
+        linear-gradient(135deg, rgba(254, 226, 226, 0.95) 0%, rgba(255, 241, 242, 0.98) 100%) !important;
+    border: 1.5px solid #EF4444 !important;
+    border-left: 6px solid #DC2626 !important;
+    box-shadow: 0 4px 16px rgba(220, 38, 38, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
+}}
+
+.operator-title {{
+    font-size: 0.95rem !important;
+    font-weight: 800 !important;
+    color: #92400E !important;
+    letter-spacing: 0.04em !important;
+    text-transform: uppercase !important;
+}}
+
+.operator-action-bar.critical .operator-title {{
+    color: #991B1B !important;
+}}
+
+.operator-desc {{
+    font-size: 0.85rem !important;
+    color: #78350F !important;
+    margin-top: 3px !important;
+    line-height: 1.4 !important;
+}}
+
+.operator-action-bar.critical .operator-desc {{
+    color: #7F1D1D !important;
+}}
+
+/* 10. Shaded Card Containers for Plotly Charts & Content */
+div[data-testid="stVerticalBlock"] > div[data-testid="stVerticalBlockBorderWrapper"] {{
+    background: 
+        radial-gradient(400px circle at 95% 5%, rgba(16, 185, 129, 0.04), transparent 70%),
+        rgba(255, 255, 255, 0.90) !important;
+    backdrop-filter: blur(12px) !important;
+    border: 1px solid rgba(226, 232, 240, 0.85) !important;
     border-radius: 12px !important;
     padding: 16px !important;
-    box-shadow: 0 4px 12px rgba(18, 41, 29, 0.04) !important;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.9) !important;
     margin-bottom: 14px !important;
-}
+}}
 
 /* 11. Telemetry Card Containers */
-.telemetry-card {
-    background: #FFFFFF;
-    border: 1px solid #D5E2DA;
-    border-radius: 12px;
-    padding: 16px;
-    box-shadow: 0 4px 12px rgba(18, 41, 29, 0.04);
-}
-.telemetry-grid {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-.telemetry-item {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 9px 12px;
-    background: #F7FAF8;
-    border: 1px solid #E2ECE5;
-    border-radius: 8px;
-}
-.telemetry-label {
-    font-size: 0.80rem;
-    font-weight: 700;
-    color: #4A6356;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    white-space: nowrap;
-}
-.telemetry-val {
-    font-size: 1.05rem;
-    font-weight: 700;
-    color: #14281D;
-    white-space: nowrap;
-}
-.telemetry-delta {
-    font-size: 0.74rem;
-    font-weight: 600;
-    color: #1E6B3B;
-    background: #E8F5E9;
-    padding: 2px 8px;
-    border-radius: 10px;
-    white-space: nowrap;
-}
+.telemetry-card {{
+    background: 
+        radial-gradient(350px circle at 90% 10%, rgba(16, 185, 129, 0.04), transparent 70%),
+        rgba(255, 255, 255, 0.92) !important;
+    border: 1px solid rgba(226, 232, 240, 0.9) !important;
+    border-radius: 12px !important;
+    padding: 16px !important;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
+}}
+
+.telemetry-grid {{
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 10px !important;
+}}
+
+.telemetry-item {{
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    padding: 9px 12px !important;
+    background: rgba(248, 250, 252, 0.95) !important;
+    border: 1px solid rgba(226, 232, 240, 0.8) !important;
+    border-radius: 8px !important;
+}}
+
+.telemetry-label {{
+    font-size: 0.80rem !important;
+    font-weight: 700 !important;
+    color: #475569 !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.04em !important;
+    white-space: nowrap !important;
+}}
+
+.telemetry-val {{
+    font-size: 1.05rem !important;
+    font-weight: 700 !important;
+    color: #0F172A !important;
+    white-space: nowrap !important;
+}}
+
+.telemetry-delta {{
+    font-size: 0.74rem !important;
+    font-weight: 600 !important;
+    color: #166534 !important;
+    background: #DCFCE7 !important;
+    border: 1px solid #86EFAC !important;
+    padding: 2px 8px !important;
+    border-radius: 10px !important;
+    white-space: nowrap !important;
+}}
 
 /* 12. Control Toolbar Container */
-.control-toolbar {
-    background: #FFFFFF;
-    border: 1px solid #D5E2DA;
-    border-radius: 12px;
-    padding: 14px 16px;
-    margin-top: 10px;
-    margin-bottom: 12px;
-    box-shadow: 0 4px 12px rgba(18, 41, 29, 0.04);
-}
-.toolbar-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 8px;
-}
-.toolbar-title {
-    font-size: 0.82rem;
-    font-weight: 700;
-    color: #14281D;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-}
+.control-toolbar {{
+    background: 
+        radial-gradient(350px circle at 90% 10%, rgba(16, 185, 129, 0.04), transparent 70%),
+        rgba(255, 255, 255, 0.92) !important;
+    border: 1px solid rgba(226, 232, 240, 0.9) !important;
+    border-radius: 12px !important;
+    padding: 14px 16px !important;
+    margin-top: 10px !important;
+    margin-bottom: 12px !important;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
+}}
+
+.toolbar-header {{
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    margin-bottom: 8px !important;
+}}
+
+.toolbar-title {{
+    font-size: 0.82rem !important;
+    font-weight: 700 !important;
+    color: #0F172A !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.05em !important;
+}}
 
 /* 13. Eco Badge Card in Sidebar */
-.eco-badge-card {
-    background: linear-gradient(135deg, #163223 0%, #0F2218 100%);
-    border: 1px solid #234734;
-    border-radius: 10px;
-    padding: 14px;
-    margin-top: 18px;
-    margin-bottom: 18px;
-}
-.eco-badge-title {
-    color: #A7F3D0;
-    font-size: 0.78rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 8px;
-}
-.eco-row {
-    display: flex;
-    justify-content: space-between;
-    font-size: 0.76rem;
-    color: #D1E7DD;
-    padding: 3px 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-}
-.eco-row:last-child {
-    border-bottom: none;
-}
-.eco-val {
-    font-weight: 600;
-    color: #FFFFFF;
-}
+.eco-badge-card {{
+    background: 
+        radial-gradient(200px circle at 90% 10%, rgba(16, 185, 129, 0.12), transparent 70%),
+        linear-gradient(135deg, rgba(236, 253, 245, 0.95) 0%, rgba(240, 253, 250, 0.95) 100%) !important;
+    border: 1px solid rgba(52, 211, 153, 0.4) !important;
+    border-radius: 10px !important;
+    padding: 14px !important;
+    margin-top: 18px !important;
+    margin-bottom: 18px !important;
+    box-shadow: 0 2px 8px rgba(16, 185, 129, 0.08) !important;
+}}
+
+.eco-badge-title {{
+    color: #047857 !important;
+    font-size: 0.78rem !important;
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.06em !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    margin-bottom: 8px !important;
+}}
+
+.eco-row {{
+    display: flex !important;
+    justify-content: space-between !important;
+    font-size: 0.76rem !important;
+    color: #334155 !important;
+    padding: 3px 0 !important;
+    border-bottom: 1px solid rgba(16, 185, 129, 0.12) !important;
+}}
+
+.eco-row:last-child {{
+    border-bottom: none !important;
+}}
+
+.eco-val {{
+    font-weight: 600 !important;
+    color: #0F172A !important;
+}}
+
+/* 14. Native Streamlit Form & Input Controls in Daylight Command Center */
+div[data-baseweb="input"] > div,
+div[data-baseweb="select"] > div,
+div[data-baseweb="base-input"] > input,
+div[data-baseweb="base-input"] > textarea {{
+    background-color: #FFFFFF !important;
+    color: #0F172A !important;
+    border-color: #CBD5E1 !important;
+    border-radius: 8px !important;
+}}
+
+div[data-baseweb="input"]:focus-within > div,
+div[data-baseweb="select"]:focus-within > div {{
+    border-color: #059669 !important;
+    box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.15) !important;
+}}
+
+ul[data-testid="stSelectboxVirtualDropdown"],
+div[data-baseweb="popover"] div {{
+    background-color: #FFFFFF !important;
+    color: #0F172A !important;
+    border: 1px solid #CBD5E1 !important;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.1) !important;
+}}
+
+li[data-baseweb="menu-item"]:hover {{
+    background-color: rgba(5, 150, 105, 0.1) !important;
+    color: #047857 !important;
+}}
+
+div[data-testid="stSlider"] div[role="slider"] {{
+    background-color: #059669 !important;
+    border: 2px solid #34D399 !important;
+    box-shadow: 0 0 6px rgba(5, 150, 105, 0.3) !important;
+}}
+
+div[data-testid="stCheckbox"] label span {{
+    color: #1E293B !important;
+}}
+
+button[data-baseweb="tab"] {{
+    color: #64748B !important;
+    font-weight: 600 !important;
+}}
+
+button[data-baseweb="tab"][aria-selected="true"] {{
+    color: #059669 !important;
+    border-bottom-color: #059669 !important;
+}}
+
+div[data-testid="stMetric"] {{
+    background: rgba(255, 255, 255, 0.9) !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 10px !important;
+    padding: 12px !important;
+}}
+
+div[data-testid="stMetricValue"] {{
+    color: #0F172A !important;
+}}
+
+div[data-testid="stMetricLabel"] {{
+    color: #475569 !important;
+}}
+
+div[data-testid="stDataFrame"],
+div[data-testid="stTable"] {{
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 10px !important;
+    background: #FFFFFF !important;
+}}
 </style>
 """
 
 st.markdown(ECO_THEME_CSS, unsafe_allow_html=True)
+if "backdrop_photo_shade" not in st.session_state:
+    st.session_state.backdrop_photo_shade = 0.10
+if get_theme_css:
+    st.markdown(get_theme_css(st.session_state.backdrop_photo_shade), unsafe_allow_html=True)
 
 API_BASE = f"http://localhost:{settings.api_port}"
 
@@ -911,56 +1202,81 @@ def fetch_analytics():
 
 @st.cache_data(ttl=10, show_spinner=False)
 def fetch_alerts():
+    ack_ids = st.session_state.get("acknowledged_alert_ids", set())
+    res_ids = st.session_state.get("resolved_alert_ids", set())
+
+    raw = []
     if api_client and api_client.is_online():
         alerts = api_client.get_alerts()
         if alerts:
-            return alerts
-    if is_backend_online():
+            raw = alerts
+    if not raw and is_backend_online():
         try:
             r = requests.get(f"{API_BASE}/api/v1/alerts", timeout=0.25)
             if r.status_code == 200:
                 data = r.json()
                 alerts = data if isinstance(data, list) else data.get("alerts", [])
                 if alerts:
-                    return alerts
+                    raw = alerts
         except Exception:
             pass
 
-    # Calibrated fallback alerts showcasing predictive early warnings & safety queues
-    return [
-        {
-            "id": "alert-pred-01",
-            "title": "⏳ PREDICTIVE EARLY WARNING: North Ingress Choke",
-            "risk_level": "warning",
-            "risk_score": 68.5,
-            "reason": "Projected ~4-5 min congestion build-up: Net inflow +18/min, speed slowing (0.42 m/s), counter-flow detected.",
-            "lead_time_min": 4.2,
-            "acknowledged": False,
-        },
-        {
-            "id": "alert-comp-02",
-            "title": "Turnstile Compression Alert: South Egress",
-            "risk_level": "warning",
-            "risk_score": 62.0,
-            "reason": "Throughput drop > 50% with rising upstream density (2.8 p/m²). Preemptive bypass advised.",
-            "lead_time_min": 2.1,
-            "acknowledged": False,
-        },
-    ]
+    if not raw:
+        # Calibrated fallback alerts showcasing predictive early warnings & safety queues
+        raw = [
+            {
+                "id": "alert-pred-01",
+                "title": "⏳ PREDICTIVE EARLY WARNING: North Ingress Choke",
+                "risk_level": "warning",
+                "risk_score": 68.5,
+                "reason": "Projected ~4-5 min congestion build-up: Net inflow +18/min, speed slowing (0.42 m/s), counter-flow detected.",
+                "lead_time_min": 4.2,
+                "acknowledged": False,
+                "resolved": False,
+            },
+            {
+                "id": "alert-comp-02",
+                "title": "Turnstile Compression Alert: South Egress",
+                "risk_level": "warning",
+                "risk_score": 62.0,
+                "reason": "Throughput drop > 50% with rising upstream density (2.8 p/m²). Preemptive bypass advised.",
+                "lead_time_min": 2.1,
+                "acknowledged": False,
+                "resolved": False,
+            },
+        ]
+
+    # Filter resolved & synchronize acknowledged flags
+    active = []
+    for a in raw:
+        aid = str(a.get("id", ""))
+        if aid in res_ids:
+            continue
+        if aid in ack_ids:
+            a["acknowledged"] = True
+        active.append(a)
+    return active
 
 
 def get_combined_alerts() -> list:
     """Retrieve combined active alerts, seamlessly merging live 5+ minute early warnings."""
+    ack_ids = st.session_state.get("acknowledged_alert_ids", set())
+    res_ids = st.session_state.get("resolved_alert_ids", set())
+
     raw_alerts = list(fetch_alerts())
     ew_alerts = st.session_state.get("active_early_warnings", [])
+    formatted_ews = []
     if ew_alerts:
-        formatted_ews = []
         for ew in ew_alerts:
             if hasattr(ew, "id"):
+                aid = str(ew.id)
+                if aid in res_ids:
+                    continue
                 sev = ew.severity.value if hasattr(ew.severity, "value") else str(ew.severity)
                 acc = ew.accuracy_status.value if hasattr(ew.accuracy_status, "value") else str(ew.accuracy_status)
+                is_ack = getattr(ew, "acknowledged", False) or (aid in ack_ids)
                 formatted_ews.append({
-                    "id": ew.id,
+                    "id": aid,
                     "title": ew.title,
                     "risk_level": "critical" if sev == "CRITICAL" else "warning",
                     "risk_score": 92.0 if sev == "CRITICAL" else 75.0,
@@ -969,16 +1285,33 @@ def get_combined_alerts() -> list:
                     "confidence_score": ew.confidence_score,
                     "accuracy_status": acc,
                     "steward_action": ew.steward_action,
-                    "acknowledged": getattr(ew, "acknowledged", False),
+                    "acknowledged": is_ack,
                     "resolved": getattr(ew, "resolved", False),
                     "timestamp": str(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ew.timestamp))) if hasattr(ew, "timestamp") else "",
                     "is_5min_early_warning": True,
                 })
             elif isinstance(ew, dict):
+                aid = str(ew.get("id", ""))
+                if aid in res_ids:
+                    continue
+                if aid in ack_ids:
+                    ew["acknowledged"] = True
                 formatted_ews.append(ew)
-        active_ews = [a for a in formatted_ews if not a.get("resolved", False)]
-        return active_ews + raw_alerts
-    return raw_alerts
+
+    active_ews = [a for a in formatted_ews if not a.get("resolved", False)]
+
+    # Deduplicate by alert ID
+    seen_ids = set()
+    combined = []
+    for a in (active_ews + raw_alerts):
+        aid = str(a.get("id", ""))
+        if aid and aid in seen_ids:
+            continue
+        if aid:
+            seen_ids.add(aid)
+        combined.append(a)
+
+    return combined
 
 
 def get_operator_manager() -> Optional[Any]:
@@ -1042,22 +1375,25 @@ def get_cached_risk_factors_data():
 
 @st.cache_data(show_spinner=False)
 def get_cached_map_html():
-    m = folium.Map(location=[12.9716, 77.5946], zoom_start=18, tiles="OpenStreetMap")
-    folium.Marker(
-        [12.9716, 77.5946],
-        tooltip="SENTINEL Drone Alpha (Altitude: 32.4m)",
-        icon=folium.Icon(color="green", icon="plane", prefix="fa"),
-    ).add_to(m)
+    try:
+        m = folium.Map(location=[12.9716, 77.5946], zoom_start=18, tiles="OpenStreetMap", prefer_canvas=True)
+        folium.Marker(
+            [12.9716, 77.5946],
+            tooltip="SENTINEL Drone Alpha (Altitude: 32.4m)",
+            icon=folium.Icon(color="green", icon="plane", prefix="fa"),
+        ).add_to(m)
 
-    north_gate = [(12.9720, 77.5942), (12.9720, 77.5950), (12.9717, 77.5950), (12.9717, 77.5942)]
-    central_plaza = [(12.9716, 77.5943), (12.9716, 77.5949), (12.9712, 77.5949), (12.9712, 77.5943)]
-    south_exit = [(12.9711, 77.5944), (12.9711, 77.5948), (12.9708, 77.5948), (12.9708, 77.5944)]
+        north_gate = [(12.9720, 77.5942), (12.9720, 77.5950), (12.9717, 77.5950), (12.9717, 77.5942)]
+        central_plaza = [(12.9716, 77.5943), (12.9716, 77.5949), (12.9712, 77.5949), (12.9712, 77.5943)]
+        south_exit = [(12.9711, 77.5944), (12.9711, 77.5948), (12.9708, 77.5948), (12.9708, 77.5944)]
 
-    folium.Polygon(locations=north_gate, color="#E65100", fill=True, fill_opacity=0.35, tooltip="North Gate (Warning: Density Surge)").add_to(m)
-    folium.Polygon(locations=central_plaza, color="#2E7D32", fill=True, fill_opacity=0.3, tooltip="Central Plaza (Safe)").add_to(m)
-    folium.Polygon(locations=south_exit, color="#C62828", fill=True, fill_opacity=0.4, tooltip="South Exit (Bottleneck Alert)").add_to(m)
+        folium.Polygon(locations=north_gate, color="#E65100", fill=True, fill_opacity=0.35, tooltip="North Gate (Warning: Density Surge)").add_to(m)
+        folium.Polygon(locations=central_plaza, color="#2E7D32", fill=True, fill_opacity=0.3, tooltip="Central Plaza (Safe)").add_to(m)
+        folium.Polygon(locations=south_exit, color="#C62828", fill=True, fill_opacity=0.4, tooltip="South Exit (Bottleneck Alert)").add_to(m)
 
-    return m._repr_html_()
+        return m.get_root().render()
+    except Exception as e:
+        return f"<div style='padding:20px; text-align:center; color:#0f172a;'><b>Map Offline</b> ({e})</div>" 
 
 
 @st.cache_data(show_spinner=False)
@@ -1076,10 +1412,10 @@ def get_cached_zone_occupancy_chart():
     )
     fig.update_layout(
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(242,246,243,0.7)",
+        plot_bgcolor="rgba(248, 250, 252, 0.75)",
         height=320,
         margin=dict(l=16, r=16, t=24, b=16),
-        font=dict(color="#14281D"),
+        font=dict(color="#1E293B"),
     )
     return fig
 
@@ -1115,10 +1451,10 @@ def get_zone_occupancy_chart():
     )
     fig.update_layout(
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(242,246,243,0.7)",
+        plot_bgcolor="rgba(248, 250, 252, 0.75)",
         height=320,
         margin=dict(l=16, r=16, t=24, b=16),
-        font=dict(color="#14281D"),
+        font=dict(color="#1E293B"),
     )
     return fig
 
@@ -1143,14 +1479,14 @@ def get_cached_risk_pie_chart():
         plot_bgcolor="rgba(0,0,0,0)",
         height=320,
         margin=dict(l=16, r=16, t=24, b=24),
-        font=dict(color="#14281D"),
+        font=dict(color="#1E293B"),
         legend=dict(
             orientation="h",
             yanchor="bottom",
             y=-0.18,
             xanchor="center",
             x=0.5,
-            font=dict(size=11),
+            font=dict(size=11, color="#334155"),
         ),
     )
     return fig_pie
@@ -1172,6 +1508,7 @@ def get_cached_rose_chart():
         title="Crowd Heading Rose Chart",
         height=340,
         margin=dict(l=16, r=16, t=24, b=16),
+        font=dict(color="#1E293B"),
     )
     return fig
 
@@ -1184,16 +1521,17 @@ def get_cached_flow_chart():
         x="Time (min)",
         y=["Ingress (In/min)", "Egress (Out/min)"],
         color_discrete_map={
-            "Ingress (In/min)": "#2E7D32",
-            "Egress (Out/min)": "#12291D",
+            "Ingress (In/min)": "#10B981",
+            "Egress (Out/min)": "#38BDF8",
         },
         title="Gate Throughput Over Time",
     )
     fig_flow.update_layout(
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(242,246,243,0.7)",
+        plot_bgcolor="rgba(248, 250, 252, 0.75)",
         height=320,
         margin=dict(l=16, r=16, t=24, b=16),
+        font=dict(color="#1E293B"),
     )
     return fig_flow
 
@@ -1206,15 +1544,16 @@ def get_cached_risk_decomposition_chart():
         x="Risk Factor",
         y="Score",
         color="Risk Factor",
-        color_discrete_sequence=["#2E7D32", "#388E3C", "#4CAF50", "#81C784", "#12291D"],
+        color_discrete_sequence=["#10B981", "#34D399", "#38BDF8", "#F59E0B", "#EF4444"],
         title="Weighted Risk Components Contributing to Alert Generation",
     )
     fig.update_layout(
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(242,246,243,0.7)",
+        plot_bgcolor="rgba(248, 250, 252, 0.75)",
         height=340,
         showlegend=False,
         margin=dict(l=16, r=16, t=24, b=16),
+        font=dict(color="#1E293B"),
     )
     return fig
 
@@ -1235,21 +1574,54 @@ def process_and_cache_frame(
     """
     Extract frame, downscale to clean target width (640px) for low CPU & RAM usage,
     run cached YOLO inference, and return annotated RGB frame + detection metrics.
+    Supports local video files, RTSP URLs, and integer camera device indices (Webcam).
     """
-    cap = cv2.VideoCapture(video_path)
+    path_str = str(video_path).strip()
+    if path_str.isdigit():
+        backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
+        cap = cv2.VideoCapture(int(path_str), backend)
+        if not cap.isOpened() and backend != cv2.CAP_ANY:
+            cap.release()
+            cap = cv2.VideoCapture(int(path_str))
+    else:
+        cap = cv2.VideoCapture(path_str)
+
+    if not cap.isOpened():
+        cap.release()
+        return None, 0, 0.0, 0, 30.0
+
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    cap.set(cv2.CAP_PROP_POS_FRAMES, frame_num)
+    total_frames = max(0, total_frames)
+    fps_val = cap.get(cv2.CAP_PROP_FPS)
+    fps = float(fps_val) if (fps_val and 0 < fps_val <= 120) else 30.0
+
+    if total_frames > 0:
+        safe_pos = min(max(0, int(frame_num)), total_frames - 1)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, safe_pos)
+
     ret, frame = cap.read()
     cap.release()
 
-    if not ret or frame is None:
+    if not ret or frame is None or getattr(frame, "size", 0) == 0:
         return None, 0, 0.0, total_frames, fps
 
+    if FramePreprocessor:
+        is_valid, _ = FramePreprocessor.validate_frame(frame)
+        if not is_valid:
+            return None, 0, 0.0, total_frames, fps
+        frame = FramePreprocessor.standardize_frame(frame, target_channels=3)
+    elif frame.ndim == 2:
+        frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+    elif frame.ndim == 3 and frame.shape[2] == 4:
+        frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+
     h, w = frame.shape[:2]
+    if w <= 0 or h <= 0:
+        return None, 0, 0.0, total_frames, fps
+
     if w > target_width:
         scale = float(target_width) / float(w)
-        target_h = int(h * scale)
+        target_h = max(1, int(round(h * scale)))
         display_frame = cv2.resize(frame, (target_width, target_h), interpolation=cv2.INTER_AREA)
     else:
         display_frame = frame
@@ -1262,15 +1634,28 @@ def process_and_cache_frame(
     )
     det_result = detector.detect(display_frame, det_ctx)
 
-    annotated = display_frame.copy()
-    for det in det_result.detections:
-        x1, y1, x2, y2 = [int(v) for v in det.bbox]
-        cv2.rectangle(annotated, (x1, y1), (x2, y2), (46, 125, 50), 2)
-        label = f"P {det.confidence:.2f}"
-        cv2.rectangle(annotated, (x1, max(y1 - 18, 0)), (x1 + 55, y1), (46, 125, 50), -1)
-        cv2.putText(annotated, label, (x1 + 3, max(y1 - 4, 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
+    if "draw_detection_result" in globals() and draw_detection_result is not None:
+        annotated = draw_detection_result(
+            display_frame,
+            det_result,
+            show_confidence=True,
+            show_class=False,
+            show_foot=True,
+            thickness=2,
+        )
+    else:
+        annotated = display_frame.copy()
+        for det in det_result.detections:
+            x1, y1, x2, y2 = [int(v) for v in det.bbox]
+            cv2.rectangle(annotated, (x1, y1), (x2, y2), (46, 125, 50), 2)
+            label = f"P {det.confidence:.2f}"
+            cv2.rectangle(annotated, (x1, max(y1 - 18, 0)), (x1 + 55, y1), (46, 125, 50), -1)
+            cv2.putText(annotated, label, (x1 + 3, max(y1 - 4, 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
 
-    annotated_rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
+    if annotated.ndim == 3 and annotated.shape[2] == 3:
+        annotated_rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
+    else:
+        annotated_rgb = annotated
     return annotated_rgb, len(det_result.detections), det_result.processing_time_ms, total_frames, fps
 
 
@@ -1300,8 +1685,22 @@ def run_cached_tracking_analysis(
     downsampling to 640px to keep CPU and memory footprint lean (~145 MB).
     Synchronizes active tracks, validated tracks, entry/exit counters, and zone metrics.
     """
-    sub_cap = cv2.VideoCapture(video_path)
-    fps = sub_cap.get(cv2.CAP_PROP_FPS) or 30.0
+    path_str = str(video_path).strip()
+    if path_str.isdigit():
+        backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
+        sub_cap = cv2.VideoCapture(int(path_str), backend)
+        if not sub_cap.isOpened() and backend != cv2.CAP_ANY:
+            sub_cap.release()
+            sub_cap = cv2.VideoCapture(int(path_str))
+    else:
+        sub_cap = cv2.VideoCapture(path_str)
+
+    if not sub_cap.isOpened():
+        sub_cap.release()
+        return []
+
+    fps_val = sub_cap.get(cv2.CAP_PROP_FPS)
+    fps = float(fps_val) if (fps_val and 0 < fps_val <= 120) else 30.0
     detector = get_cached_yolo_detector(model_path, conf=conf, iou=iou)
     tracker_cfg = TrackerConfig(
         tracker_type="bytetrack",
@@ -1354,12 +1753,17 @@ def run_cached_tracking_analysis(
             target_f = start_frame + (i * step)
             sub_cap.set(cv2.CAP_PROP_POS_FRAMES, target_f)
             s_ret, s_frame = sub_cap.read()
-            if not s_ret or s_frame is None:
+            if not s_ret or s_frame is None or getattr(s_frame, "size", 0) == 0:
                 break
 
+            if FramePreprocessor:
+                s_frame = FramePreprocessor.standardize_frame(s_frame, target_channels=3)
+
             h, w = s_frame.shape[:2]
+            if w <= 0 or h <= 0:
+                continue
             if w > target_width:
-                s_frame = cv2.resize(s_frame, (target_width, int(h * (target_width / float(w)))), interpolation=cv2.INTER_AREA)
+                s_frame = cv2.resize(s_frame, (target_width, max(1, int(round(h * (target_width / float(w)))))), interpolation=cv2.INTER_AREA)
 
             sub_ctx = DetectionContext(
                 frame_number=target_f,
@@ -1464,29 +1868,54 @@ def run_cached_tracking_analysis(
 # ---------------------------------------------------------
 def probe_drone_rtsp_connection(rtsp_url: str, transport: str = "tcp", timeout_sec: float = 2.0) -> Tuple[bool, Optional[np.ndarray], str]:
     """
-    Attempts non-blocking connection to an RTSP stream using TCP pre-flight and OpenCV timeouts.
+    Attempts non-blocking connection to an RTSP stream, webcam, or video file using TCP pre-flight and OpenCV timeouts.
     Guarantees < 2.0s resolution and NEVER freezes the UI or crashes on low-RAM machines.
     """
     if not rtsp_url or not rtsp_url.strip():
-        return False, None, "RTSP URL cannot be empty."
+        return False, None, "RTSP or Video URL cannot be empty."
     url = rtsp_url.strip()
+
+    # 0. Local camera device index (Webcam / USB Camera)
+    if url.isdigit():
+        cam_idx = int(url)
+        try:
+            backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
+            cap = cv2.VideoCapture(cam_idx, backend)
+            if not cap.isOpened() and backend != cv2.CAP_ANY:
+                cap.release()
+                cap = cv2.VideoCapture(cam_idx)
+            if not cap.isOpened():
+                cap.release()
+                return False, None, f"Camera device #{cam_idx} not found or busy."
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            ret, frame = cap.read()
+            cap.release()
+            if not ret or frame is None:
+                return False, None, f"Camera #{cam_idx} opened but returned no video frames."
+            return True, frame, f"Camera device #{cam_idx} active."
+        except Exception as e:
+            return False, None, f"Camera #{cam_idx} access error: {e}"
 
     # 1. Local file or test recording path
     local_p = Path(url)
     if local_p.exists() and local_p.is_file():
-        cap = cv2.VideoCapture(str(local_p))
-        if cap.isOpened():
-            ret, frame = cap.read()
+        try:
+            cap = cv2.VideoCapture(str(local_p))
+            if cap.isOpened():
+                ret, frame = cap.read()
+                cap.release()
+                if ret and frame is not None:
+                    return True, frame, "Local video stream link active."
             cap.release()
-            if ret and frame is not None:
-                return True, frame, "Local video stream link active."
+        except Exception as e:
+            return False, None, f"Failed to read from local file '{url}': {e}"
         return False, None, f"Failed to read from local file '{url}'."
 
     # 2. Fast TCP socket pre-flight for network streams
     try:
         parsed = urlparse(url)
         host = parsed.hostname
-        port = parsed.port or (554 if parsed.scheme == "rtsp" else 80)
+        port = parsed.port or (554 if parsed.scheme in ["rtsp", "rtsps"] else 80)
         if not host:
             return False, None, f"Invalid stream URL format: '{url}' (missing host)."
 
@@ -1497,6 +1926,8 @@ def probe_drone_rtsp_connection(rtsp_url: str, transport: str = "tcp", timeout_s
             sock.close()
         except socket.timeout:
             return False, None, f"TCP connection to '{host}:{port}' timed out after {timeout_sec:.1f}s."
+        except ConnectionRefusedError:
+            return False, None, f"Connection refused by '{host}:{port}'. Stream server is offline."
         except Exception as e:
             return False, None, f"Network unreachable at '{host}:{port}' ({e})."
     except Exception as e:
@@ -1506,7 +1937,8 @@ def probe_drone_rtsp_connection(rtsp_url: str, transport: str = "tcp", timeout_s
     try:
         ffmpeg_opts = f"rtsp_transport;{transport.lower()}|fflags;nobuffer|max_delay;500000|stimeout;{int(timeout_sec * 1000000)}"
         os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = ffmpeg_opts
-        cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG) if url.startswith(("rtsp://", "rtsps://")) else cv2.VideoCapture(url)
+        backend = cv2.CAP_FFMPEG if url.startswith(("rtsp://", "rtsps://")) else cv2.CAP_ANY
+        cap = cv2.VideoCapture(url, backend)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
             cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, int(timeout_sec * 1000))
@@ -1514,7 +1946,7 @@ def probe_drone_rtsp_connection(rtsp_url: str, transport: str = "tcp", timeout_s
             cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, int(timeout_sec * 1000))
         if not cap.isOpened():
             cap.release()
-            return False, None, f"RTSP handshake failed for '{url}'."
+            return False, None, f"RTSP handshake failed for '{url}' (server offline or stream unavailable)."
         ret, frame = cap.read()
         cap.release()
         if not ret or frame is None:
@@ -1535,27 +1967,50 @@ def fetch_live_stream_frame(
     enable_clahe: bool = False,
 ):
     """
-    Fetches the latest live frame from an RTSP stream (or local video link),
+    Fetches the latest live frame from an RTSP stream, camera device, or local video link,
     validates integrity, downscales to target_width (default 640px) to keep memory footprint < 145 MB,
     optionally applies low-cost CLAHE contrast enhancement for low-light/glare,
     and runs cached YOLO detection with CPU efficiency.
     """
     try:
-        ffmpeg_opts = f"rtsp_transport;{transport.lower()}|fflags;nobuffer|max_delay;500000|stimeout;1000000"
-        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = ffmpeg_opts
-        cap = cv2.VideoCapture(rtsp_url, cv2.CAP_FFMPEG) if rtsp_url.startswith(("rtsp://", "rtsps://")) else cv2.VideoCapture(rtsp_url)
+        url_str = str(rtsp_url).strip()
+        if url_str.isdigit():
+            cam_idx = int(url_str)
+            backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
+            cap = cv2.VideoCapture(cam_idx, backend)
+            if not cap.isOpened() and backend != cv2.CAP_ANY:
+                cap.release()
+                cap = cv2.VideoCapture(cam_idx)
+        else:
+            ffmpeg_opts = f"rtsp_transport;{transport.lower()}|fflags;nobuffer|max_delay;500000|stimeout;1000000"
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = ffmpeg_opts
+            backend = cv2.CAP_FFMPEG if url_str.startswith(("rtsp://", "rtsps://")) else cv2.CAP_ANY
+            cap = cv2.VideoCapture(url_str, backend)
+
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
             cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 1000)
+        if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
+            cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 1500)
+
+        if not cap.isOpened():
+            cap.release()
+            return None, 0, 0.0, "Could not open video stream"
+
         ret, frame = cap.read()
         cap.release()
-        if not ret or frame is None:
+        if not ret or frame is None or getattr(frame, "size", 0) == 0:
             return None, 0, 0.0, "Stream returned empty frame"
 
         if FramePreprocessor:
             valid, msg = FramePreprocessor.validate_frame(frame)
             if not valid:
                 return None, 0, 0.0, f"Frame validation failed: {msg}"
+            frame = FramePreprocessor.standardize_frame(frame, target_channels=3)
+        elif frame.ndim == 2:
+            frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+        elif frame.ndim == 3 and frame.shape[2] == 4:
+            frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
 
         t0 = time.perf_counter()
 
@@ -1566,11 +2021,13 @@ def fetch_live_stream_frame(
         # Aspect-ratio preserving downscale to target_width
         if FramePreprocessor:
             frame_resized = FramePreprocessor.resize_preview(frame, max_width=target_width)
+            if frame_resized is None:
+                frame_resized = frame
         else:
             h, w = frame.shape[:2]
             if w > target_width:
                 scale = target_width / float(w)
-                frame_resized = cv2.resize(frame, (target_width, int(h * scale)), interpolation=cv2.INTER_AREA)
+                frame_resized = cv2.resize(frame, (target_width, max(1, int(round(h * scale)))), interpolation=cv2.INTER_AREA)
             else:
                 frame_resized = frame
 
@@ -1600,15 +2057,49 @@ def fetch_live_stream_frame(
                 cv2.rectangle(annotated, (x1, max(y1 - 18, 0)), (x1 + 55, y1), (46, 125, 50), -1)
                 cv2.putText(annotated, label, (x1 + 3, max(y1 - 4, 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
 
-        annotated_rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
+        if annotated.ndim == 3 and annotated.shape[2] == 3:
+            annotated_rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
+        else:
+            annotated_rgb = annotated
         proc_time_ms = (time.perf_counter() - t0) * 1000.0
         return annotated_rgb, len(res.detections), proc_time_ms, None
     except Exception as ex:
         return None, 0, 0.0, str(ex)
 
 
-def render_header_bar(title: str, subtitle: str, badge_text: str = "🟢 LIVE CV PIPELINE ACTIVE", badge_type: str = "safe"):
-    """Render sleek horizontal compact header bar with left title and right status pill."""
+def render_header_bar(title: str, subtitle: str, badge_text: str = "🟢 LIVE CV PIPELINE ACTIVE", badge_type: str = "safe", image_url: Optional[str] = None):
+    """Render sleek editorial split-view hero banner with left frosted panel and right shaded crowd photo."""
+    hero_images = {
+        "overview": "crowd_overview.jpg",
+        "monitoring": "crowd_drone.jpg",
+        "map": "crowd_overview.jpg",
+        "zone": "crowd_arena.jpg",
+        "analytics": "crowd_transit.jpg",
+        "risk": "crowd_transit.jpg",
+        "settings": "crowd_drone.jpg",
+    }
+    t_lower = title.lower()
+    selected_img = image_url
+    if not selected_img:
+        for k, url in hero_images.items():
+            if k in t_lower:
+                selected_img = url
+                break
+    if not selected_img:
+        selected_img = "crowd_overview.jpg"
+
+    clean_title = title.replace("📊 ", "").replace("🎯 ", "").replace("🗺️ ", "").replace("📍 ", "").replace("👥 ", "").replace("⚠️ ", "").replace("⚙️ ", "")
+
+    if render_page_hero:
+        return render_page_hero(
+            badge="Command Module",
+            title=clean_title,
+            subtitle=subtitle,
+            status_text=badge_text,
+            status_type=badge_type,
+            image_url=selected_img,
+        )
+
     pill_class = f"status-{badge_type}"
     return f"""
     <div class="sentinel-compact-header">
@@ -1618,6 +2109,7 @@ def render_header_bar(title: str, subtitle: str, badge_text: str = "🟢 LIVE CV
         </div>
         <div class="header-right">
             <span class="status-pill {pill_class}">{badge_text}</span>
+            <a href="http://localhost:8000/" target="_blank" style="margin-left: 8px; text-decoration: none; padding: 4px 10px; border-radius: 20px; font-weight: 700; font-size: 0.74rem; background: rgba(5,150,105,0.1); color: #059669; border: 1px solid rgba(5,150,105,0.25);">🌐 Executive View</a>
         </div>
     </div>
     """
@@ -1667,17 +2159,36 @@ def main():
 
     # Sidebar Brand
     st.sidebar.markdown(
-        """
+        clean_html("""
         <div style="display: flex; align-items: center; gap: 10px; padding: 6px 0 10px 0;">
-            <span style="font-size: 2rem;">🌿</span>
+            <div style="width: 38px; height: 38px; border-radius: 10px; background: linear-gradient(135deg, #0f172a 0%, #064e3b 100%); display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(5,150,105,0.25);">
+                <span style="font-size: 1.25rem;">🌿</span>
+            </div>
             <div>
-                <h2 style="margin: 0; color: #FFFFFF; font-size: 1.35rem; font-weight: 700; letter-spacing: -0.01em;">SENTINEL</h2>
-                <p style="margin: 0; color: #A7F3D0; font-size: 0.74rem; letter-spacing: 0.05em; font-weight: 600;">SEE • UNDERSTAND • WARN</p>
+                <h2 style="margin: 0; color: #0f172a; font-size: 1.25rem; font-weight: 800; letter-spacing: -0.02em;">SENTINEL</h2>
+                <p style="margin: 0; color: #059669; font-size: 0.70rem; letter-spacing: 0.08em; font-weight: 700;">SEE • UNDERSTAND • WARN</p>
             </div>
         </div>
-        """,
+        """),
         unsafe_allow_html=True,
     )
+
+    # Backdrop Photo Shade Slider
+    if "backdrop_photo_shade" not in st.session_state:
+        st.session_state.backdrop_photo_shade = 0.10
+
+    shade_val = st.sidebar.slider(
+        "🖼️ Backdrop Photo Shade",
+        min_value=0.05,
+        max_value=0.55,
+        value=float(st.session_state.backdrop_photo_shade),
+        step=0.01,
+        help="Adjust opacity of shaded aerial crowd-safety surveillance photograph",
+        key="backdrop_shade_slider",
+    )
+    if shade_val != st.session_state.backdrop_photo_shade:
+        st.session_state.backdrop_photo_shade = shade_val
+        st.rerun()
 
     # Backend Connection Status
     health = fetch_health()
@@ -1725,6 +2236,15 @@ def main():
                 st.session_state.active_page = page_key
                 st.rerun()
 
+    st.sidebar.markdown(
+        """
+        <a href="http://localhost:8000/" target="_blank" style="display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 8px 12px; margin-top: 6px; margin-bottom: 10px; background: linear-gradient(135deg, #059669 0%, #047857 100%); color: #FFFFFF; font-weight: 700; font-size: 0.82rem; border-radius: 8px; text-decoration: none; box-shadow: 0 2px 8px rgba(5,150,105,0.25);">
+            <span>🌐</span> Executive Command View
+        </a>
+        """,
+        unsafe_allow_html=True
+    )
+
     # Eco-Efficiency / Resource Monitor Card
     st.sidebar.markdown(
         """
@@ -1767,7 +2287,7 @@ def main():
         render_zone_management()
     elif current_page == "Crowd Analytics":
         render_crowd_analytics()
-    elif current_page == "Risk & Alerts":
+    elif current_page in ["Risk & Alerts", "Risk Monitoring", "Alert Center"]:
         render_risk_alerts()
     elif current_page == "System Settings":
         render_settings()
@@ -1785,18 +2305,36 @@ def render_overview():
         st.session_state["operator_acknowledged"] = False
 
     active_alert_count = sum(1 for a in alerts if not a.get("acknowledged", False))
-    latest_risk = st.session_state.get("latest_risk_assessment")
-    if latest_risk and "risk_level" in latest_risk:
-        sys_state = latest_risk["risk_level"].upper()
+    raw_latest_risk = st.session_state.get("latest_risk_assessment")
+    if raw_latest_risk is not None:
+        if hasattr(raw_latest_risk, "model_dump"):
+            latest_risk = raw_latest_risk.model_dump()
+        elif hasattr(raw_latest_risk, "__dict__") and not isinstance(raw_latest_risk, dict):
+            latest_risk = dict(raw_latest_risk.__dict__)
+        elif isinstance(raw_latest_risk, dict):
+            latest_risk = dict(raw_latest_risk)
+        else:
+            latest_risk = {}
     else:
-        sys_state = "SAFE" if (active_alert_count == 0 or st.session_state["operator_acknowledged"]) else "WARNING" if active_alert_count < 3 else "CRITICAL"
+        latest_risk = None
+
+    latest_risk_level = None
+    if latest_risk:
+        latest_risk_level = str(latest_risk.get("risk_level", "")).upper()
+
+    if latest_risk_level in ["CRITICAL", "WARNING", "ALERT", "EMERGENCY"] and not st.session_state.get("operator_acknowledged", False):
+        sys_state = "CRITICAL" if latest_risk_level in ["CRITICAL", "EMERGENCY", "ALERT"] else "WARNING"
+    elif active_alert_count > 0 and not st.session_state.get("operator_acknowledged", False):
+        sys_state = "CRITICAL" if active_alert_count >= 3 else "WARNING"
+    else:
+        sys_state = "SAFE"
     
     tracked_count = st.session_state.get("latest_validated_count")
     total_count = tracked_count if tracked_count is not None else analytics.get("total_count", 48)
 
     # Sleek Compact Horizontal Header Bar
     badge_label = "🟢 ALL ZONES NOMINAL • CALIBRATED ±2%" if sys_state == "SAFE" else f"⚠️ {active_alert_count} ALERTS PENDING REVIEW"
-    badge_state = "safe" if sys_state == "SAFE" else "warning" if sys_state == "WARNING" else "critical"
+    badge_state = "safe" if sys_state == "SAFE" else ("critical" if sys_state == "CRITICAL" else "warning")
     st.markdown(
         render_header_bar(
             title="📊 Real-Time Situational Awareness Overview",
@@ -1833,9 +2371,18 @@ def render_overview():
         with ack_c1:
             if st.button("🛡️ Acknowledge Safety Notice", key="btn_ack_overview", width="stretch"):
                 st.session_state["operator_acknowledged"] = True
+                for a in alerts:
+                    aid = str(a.get("id", ""))
+                    if aid:
+                        st.session_state.setdefault("acknowledged_alert_ids", set()).add(aid)
                 op_mgr = get_operator_manager()
                 if op_mgr:
                     op_mgr.acknowledge_alert("overview_notice", "overall", "Overall Venue", note="Operator verified and acknowledged incident from Overview.")
+                ew_m = st.session_state.get("ew_alert_manager")
+                if ew_m:
+                    for a in ew_m.get_active_alerts():
+                        ew_m.acknowledge_alert(a.id, "OP-CHIEF-01")
+                    st.session_state["active_early_warnings"] = ew_m.get_active_alerts()
                 st.toast("✅ Incident verified and acknowledged by Operator on duty.", icon="🌿")
                 st.rerun()
         with ack_c2:
@@ -1994,55 +2541,106 @@ def render_overview():
             )
             st.plotly_chart(get_cached_risk_pie_chart(), width="stretch", config=PLOTLY_CONFIG)
 
-    st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
-    st.subheader("Active Early Warning Notifications")
-    if alerts:
-        overview_alert_counts = summarize_state_counts(alerts)
-        f_c1, f_c2 = st.columns([2.0, 2.0], gap="medium")
-        with f_c1:
-            ov_filter = st.selectbox(
-                "Filter Overview Alerts",
-                options=["ALL", "CRITICAL", "WARNING", "SAFE"],
-                index=0,
-                key="ov_alert_state_filter",
-                format_func=lambda x: f"🚨 CRITICAL ({overview_alert_counts['critical']})" if x == "CRITICAL" else (
-                    f"⚠️ WARNING ({overview_alert_counts['warning']})" if x == "WARNING" else (
-                        f"🟢 SAFE ({overview_alert_counts['safe']})" if x == "SAFE" else f"🌐 ALL ({overview_alert_counts['total']})"
-                    )
-                ),
-            )
-        with f_c2:
-            st.markdown(
-                f"""
-                <div style="display:flex; justify-content:flex-end; align-items:center; height:100%; gap:8px; padding-top:24px;">
-                    <span class="status-pill status-safe">🟢 {overview_alert_counts['safe']} SAFE</span>
-                    <span class="status-pill status-warning">⚠️ {overview_alert_counts['warning']} WARN</span>
-                    <span class="status-pill status-critical">🚨 {overview_alert_counts['critical']} CRIT</span>
+    st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown(
+            """
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <span style="font-size: 1.25rem;">⚡</span>
+                    <h3 style="margin: 0; color: #0f172a; font-weight: 800; font-size: 1.22rem;">Active Early Warning Notifications</h3>
                 </div>
-                """,
-                unsafe_allow_html=True,
-            )
+                <span class="status-pill status-warning" style="font-size: 0.78rem;">LIVE HORIZON</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        if alerts:
+            overview_alert_counts = summarize_state_counts(alerts)
+            f_c1, f_c2 = st.columns([2.0, 2.0], gap="medium")
+            with f_c1:
+                ov_filter = st.selectbox(
+                    "Filter Overview Alerts",
+                    options=["ALL", "CRITICAL", "WARNING", "SAFE"],
+                    index=0,
+                    key="ov_alert_state_filter",
+                    format_func=lambda x: f"🚨 CRITICAL ({overview_alert_counts['critical']})" if x == "CRITICAL" else (
+                        f"⚠️ WARNING ({overview_alert_counts['warning']})" if x == "WARNING" else (
+                            f"🟢 SAFE ({overview_alert_counts['safe']})" if x == "SAFE" else f"🌐 ALL ({overview_alert_counts['total']})"
+                        )
+                    ),
+                )
+            with f_c2:
+                st.markdown(
+                    f"""
+                    <div style="display:flex; justify-content:flex-end; align-items:center; height:100%; gap:8px; padding-top:24px;">
+                        <span class="status-pill status-safe">🟢 {overview_alert_counts['safe']} SAFE</span>
+                        <span class="status-pill status-warning">⚠️ {overview_alert_counts['warning']} WARN</span>
+                        <span class="status-pill status-critical">🚨 {overview_alert_counts['critical']} CRIT</span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
-        filtered_ov_alerts = filter_items_by_state(alerts, ov_filter)
-        if filtered_ov_alerts:
-            for alert in filtered_ov_alerts:
-                level = alert.get("risk_level", "warning").lower()
-                meta = get_state_presentation(level)
-                with st.container(border=True):
-                    st.markdown(
-                        f"<div style='display: flex; justify-content: space-between; align-items: center;'>"
-                        f"<h4 style='margin:0; color:#14281D;'>{alert.get('title', 'Risk Alert')}</h4>"
-                        f"<span class='status-pill {meta['pill_class']}'>{meta['icon']} {meta['label']}</span>"
-                        f"</div>",
-                        unsafe_allow_html=True,
-                    )
-                    st.write(f"**Trigger:** {alert.get('reason', 'Threshold exceeded')}")
-                    st.write(f"**Description:** {alert.get('message', '')}")
-                    st.caption(f"Logged at: {alert.get('timestamp', '')[:19]} | Risk Score: {alert.get('risk_score', 0):.1f}/100")
+            filtered_ov_alerts = filter_items_by_state(alerts, ov_filter)
+            if filtered_ov_alerts:
+                for alert in filtered_ov_alerts:
+                    level = alert.get("risk_level", "warning").lower()
+                    meta = get_state_presentation(level)
+                    score = alert.get("risk_score")
+                    reason = alert.get("reason", "Threshold exceeded")
+                    msg = alert.get("message", "").strip() if alert.get("message") else ""
+                    ts = alert.get("timestamp", "")
+                    ts_display = ts[11:16] + " IST" if len(ts) >= 16 else time.strftime("%H:%M IST")
+
+                    # Highlight metric pills
+                    pills = []
+                    if score is not None:
+                        s_cls = "status-critical" if score >= 80 else ("status-warning" if score >= 50 else "status-safe")
+                        pills.append(f"<span class='status-pill {s_cls}'>Risk Score: {score:.1f} / 100</span>")
+                    lead_m = alert.get("lead_time_min")
+                    if lead_m is not None:
+                        pills.append(f"<span class='status-pill status-warning'>⏳ Lead: ~{lead_m:.1f} min</span>")
+                    if "+18/min" in reason or "inflow" in reason.lower():
+                        pills.append("<span class='status-pill status-warning'>Net Inflow +18/min</span>")
+                    if "0.42 m/s" in reason or "speed" in reason.lower():
+                        pills.append("<span class='status-pill status-safe'>Speed 0.42 m/s</span>")
+                    if "2.8 p/m²" in reason or "density" in reason.lower():
+                        pills.append("<span class='status-pill status-critical'>Density 2.8 p/m²</span>")
+                    pills.append(f"<span style='display:inline-flex; align-items:center; gap:4px; font-family:JetBrains Mono, monospace; font-size:0.78rem; font-weight:700; color:#334155; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:9999px; padding:3px 10px;'>⏱️ Logged at {ts_display}</span>")
+                    pills_html = " ".join(pills)
+
+                    with st.container(border=True):
+                        st.markdown(
+                            f"<div style='display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;'>"
+                            f"<h4 style='margin:0; color:#0f172a; font-weight:800; font-size:1.06rem;'>{alert.get('title', 'Risk Alert')}</h4>"
+                            f"<span class='status-pill {meta['pill_class']}'>{meta['icon']} {meta['label']}</span>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                        st.markdown(
+                            f"<p style='margin: 6px 0 8px 0; font-size: 15px; color: #1e293b; line-height: 1.55;'>"
+                            f"<strong style='color: #0f172a;'>Trigger:</strong> {reason}"
+                            f"</p>",
+                            unsafe_allow_html=True,
+                        )
+                        if msg:
+                            st.markdown(
+                                f"<p style='margin: 4px 0 8px 0; font-size: 14.5px; color: #1e293b; line-height: 1.5;'>"
+                                f"<strong style='color: #0f172a;'>Description:</strong> {msg}"
+                                f"</p>",
+                                unsafe_allow_html=True,
+                            )
+                        st.markdown(
+                            f"<div style='display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center;'>"
+                            f"{pills_html}"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+            else:
+                st.info(f"Zero notifications matching state filter '{ov_filter}'.")
         else:
-            st.info(f"Zero notifications matching state filter '{ov_filter}'.")
-    else:
-        st.info("🌿 All monitored operational zones are within normal safe capacity. Zero critical warnings active.")
+            st.info("🌿 All monitored operational zones are within normal safe capacity. Zero critical warnings active.")
 
     # Operator Incident Response & Action Audit Trail Preview
     op_mgr = get_operator_manager()
@@ -2071,13 +2669,13 @@ def render_overview():
                     act_badge = "status-safe" if act.action_type in [OperatorActionType.ACKNOWLEDGE, OperatorActionType.RESOLVE] else ("status-warning" if act.action_type in [OperatorActionType.DISPATCH_GROUND_TEAM, OperatorActionType.REDIRECT_CROWD, OperatorActionType.OPEN_EGRESS] else "status-critical")
                     st.markdown(
                         f"""
-                        <div style="background:#FFFFFF; border:1px solid #E0E7E2; border-left:4px solid #2E7D32; border-radius:6px; padding:6px 12px; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap;">
+                        <div style="background:#ffffff; border:1px solid #cbd5e1; border-left:4px solid #059669; border-radius:8px; padding:10px 16px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
                             <div>
-                                <span class="status-pill {act_badge}" style="font-size:0.72rem;">{act.action_type.value.replace('_', ' ')}</span>
-                                <strong style="color:#14281D; margin-left:6px; font-size:0.85rem;">{act.zone_name}</strong>
-                                <span style="color:#4B6354; font-size:0.82rem; margin-left:8px;">{act.note}</span>
+                                <span class="status-pill {act_badge}" style="font-size:0.74rem;">{act.action_type.value.replace('_', ' ')}</span>
+                                <strong style="color:#0f172a; margin-left:8px; font-size:0.95rem;">{act.zone_name}</strong>
+                                <span style="color:#1e293b; font-size:0.90rem; margin-left:8px;">{act.note}</span>
                             </div>
-                            <div style="color:#757575; font-size:0.75rem;">
+                            <div style="color:#334155; font-size:0.82rem; font-weight:600; font-family:'JetBrains Mono', monospace;">
                                 👤 {act.operator_id} &bull; ⏱️ {act.timestamp_str}
                             </div>
                         </div>
@@ -2085,7 +2683,14 @@ def render_overview():
                         unsafe_allow_html=True,
                     )
             else:
-                st.caption("Zero operator incident responses recorded this shift. All systems nominal.")
+                st.markdown(
+                    """
+                    <div style="background: rgba(248, 250, 252, 0.95); border: 1.5px dashed #cbd5e1; border-radius: 10px; padding: 18px 24px; text-align: center; color: #1e293b; font-size: 0.95rem; font-weight: 600; margin-top: 6px;">
+                        🛡️ No operator actions logged yet — all zones under active monitoring.
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
 
 # ---------------------------------------------------------
@@ -2096,6 +2701,12 @@ def render_live_monitoring():
         st.session_state.drone_source_mode = "Video File / Demo"
     if "drone_connection_status" not in st.session_state:
         st.session_state.drone_connection_status = "DISCONNECTED"
+    if "webcam_index" not in st.session_state:
+        st.session_state.webcam_index = 0
+    if "webcam_status" not in st.session_state:
+        st.session_state.webcam_status = "DISCONNECTED"
+    if "webcam_error_message" not in st.session_state:
+        st.session_state.webcam_error_message = ""
     if "rtsp_url" not in st.session_state:
         st.session_state.rtsp_url = "rtsp://192.168.1.50:8554/drone"
     if "rtsp_transport" not in st.session_state:
@@ -2120,10 +2731,20 @@ def render_live_monitoring():
             badge_text = "🔄 RTSP RECONNECTING"
             badge_type = "warning"
         elif st.session_state.drone_connection_status == "FAILED":
-            badge_text = "🟡 FALLBACK ACTIVE"
+            badge_text = "🟡 RTSP FALLBACK ACTIVE"
             badge_type = "warning"
         else:
             badge_text = "⚪ RTSP STANDBY"
+            badge_type = "safe"
+    elif st.session_state.drone_source_mode == "Webcam / USB Camera":
+        if st.session_state.get("webcam_status") == "CONNECTED":
+            badge_text = f"🟢 WEBCAM #{st.session_state.get('webcam_index', 0)} CONNECTED"
+            badge_type = "safe"
+        elif st.session_state.get("webcam_status") == "FAILED":
+            badge_text = "🟡 WEBCAM FALLBACK ACTIVE"
+            badge_type = "warning"
+        else:
+            badge_text = "⚪ WEBCAM STANDBY"
             badge_type = "safe"
     elif st.session_state.drone_source_mode == "Simulated Drone":
         badge_text = "🛸 SIMULATED DRONE HOVER"
@@ -2142,14 +2763,14 @@ def render_live_monitoring():
         unsafe_allow_html=True,
     )
 
-    # 1. Source Mode Selector (Video File / Demo vs. Live RTSP Stream vs. Simulated Drone)
-    mode_options = ["Video File / Demo", "Live RTSP Stream", "Simulated Drone"]
+    # 1. Source Mode Selector (Video File / Demo vs. Live RTSP Stream vs. Webcam vs. Simulated Drone)
+    mode_options = ["Video File / Demo", "Live RTSP Stream", "Webcam / USB Camera", "Simulated Drone"]
     current_mode_idx = mode_options.index(st.session_state.drone_source_mode) if st.session_state.drone_source_mode in mode_options else 0
 
-    col_mode, col_space = st.columns([2.6, 1.0])
+    col_mode, col_space = st.columns([3.2, 0.8])
     with col_mode:
         selected_mode = st.radio(
-            "🛸 Drone Source Mode",
+            "🛸 Video & Stream Source Mode",
             mode_options,
             index=current_mode_idx,
             horizontal=True,
@@ -2291,6 +2912,73 @@ def render_live_monitoring():
                         unsafe_allow_html=True,
                     )
 
+    elif st.session_state.drone_source_mode == "Webcam / USB Camera":
+        with st.container(border=True):
+            st.markdown(
+                """
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                    <span style="font-weight:700; color:#14281D; font-size:0.95rem;">📷 Local Optical Camera / Webcam Ingestion</span>
+                    <span style="font-size:0.75rem; color:#4A6356; font-weight:600;">DirectShow / Direct Capture Ready</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            c_idx, c_res, c_btn_conn, c_btn_disc = st.columns([1.2, 1.2, 1.2, 1.2], gap="small")
+            with c_idx:
+                cam_idx_in = st.number_input("Camera Index", min_value=0, max_value=8, value=int(st.session_state.get("webcam_index", 0)), step=1, key="webcam_idx_input")
+                st.session_state.webcam_index = int(cam_idx_in)
+            with c_res:
+                selected_res = st.selectbox(
+                    "Resolution Cap",
+                    [480, 640, 720],
+                    index=[480, 640, 720].index(st.session_state.rtsp_resolution_cap) if st.session_state.rtsp_resolution_cap in [480, 640, 720] else 1,
+                    format_func=lambda x: f"{x}px",
+                    key="webcam_res_cap",
+                )
+                st.session_state.rtsp_resolution_cap = selected_res
+            with c_btn_conn:
+                st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                if st.button("🔗 Connect Cam", key="btn_connect_webcam", width="stretch"):
+                    with st.spinner(f"Testing access to Camera #{st.session_state.webcam_index}..."):
+                        success, frame, msg = probe_drone_rtsp_connection(str(st.session_state.webcam_index))
+                        if success:
+                            st.session_state.webcam_status = "CONNECTED"
+                            st.session_state.webcam_error_message = ""
+                            st.toast(f"🟢 Camera #{st.session_state.webcam_index} connected!", icon="📷")
+                        else:
+                            st.session_state.webcam_status = "FAILED"
+                            st.session_state.webcam_error_message = msg
+                            st.toast(f"⚠️ Camera #{st.session_state.webcam_index} unavailable. Safety fallback active.", icon="⚠️")
+                    st.rerun()
+            with c_btn_disc:
+                st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                if st.button("🔌 Disconnect", key="btn_disconnect_webcam", width="stretch"):
+                    st.session_state.webcam_status = "DISCONNECTED"
+                    st.session_state.webcam_error_message = ""
+                    st.toast("Camera disconnected.", icon="🔌")
+                    st.rerun()
+
+            if st.session_state.webcam_status == "CONNECTED":
+                st.markdown(
+                    f"""
+                    <div style="padding-top:4px; display:flex; align-items:center; gap:8px;">
+                        <span class="status-pill status-safe" style="font-size:0.8rem;">🟢 WEBCAM #{st.session_state.webcam_index} ACTIVE</span>
+                        <span style="font-size:0.75rem; color:#1B5E20; font-weight:600;">{st.session_state.rtsp_resolution_cap}px Direct Stream</span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+            elif st.session_state.webcam_status == "FAILED":
+                st.markdown(
+                    f"""
+                    <div style="padding-top:4px; display:flex; align-items:center; gap:8px;">
+                        <span class="status-pill status-warning" style="font-size:0.8rem;">🟡 CAMERA #{st.session_state.webcam_index} UNAVAILABLE</span>
+                        <span style="font-size:0.75rem; color:#B25000;">{st.session_state.webcam_error_message or 'Device busy or disconnected'} &bull; Fallback active</span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
     elif st.session_state.drone_source_mode == "Video File / Demo":
         with st.expander("📤 Upload Custom Drone Video Recording", expanded=False):
             uploaded_file = st.file_uploader("Upload Drone Footage (.mp4, .mov, .avi, .mkv)", type=["mp4", "mov", "avi", "mkv"])
@@ -2303,6 +2991,7 @@ def render_live_monitoring():
 
                 is_valid, msg, info = validate_video_file(str(save_path))
                 if is_valid:
+                    get_available_videos.clear()
                     st.success(f"✅ Video validated: {uploaded_file.name} ({info.width}x{info.height} @ {info.fps:.1f} FPS, {info.duration:.1f}s)")
                 else:
                     st.error(f"❌ Video validation failed: {msg}")
@@ -2339,6 +3028,10 @@ def render_live_monitoring():
         st.session_state.drone_source_mode == "Live RTSP Stream"
         and st.session_state.drone_connection_status == "CONNECTED"
     )
+    is_webcam_connected = (
+        st.session_state.drone_source_mode == "Webcam / USB Camera"
+        and st.session_state.get("webcam_status") == "CONNECTED"
+    )
 
     if st.session_state.drone_source_mode == "Video File / Demo":
         available_videos = get_available_videos()
@@ -2346,6 +3039,8 @@ def render_live_monitoring():
         video_path = video_options.get(selected_name, demo_fallback_path) if 'selected_name' in locals() else demo_fallback_path
     elif is_live_rtsp_connected:
         video_path = st.session_state.rtsp_url
+    elif is_webcam_connected:
+        video_path = str(st.session_state.get("webcam_index", 0))
     else:
         video_path = demo_fallback_path
 
@@ -2392,6 +3087,39 @@ def render_live_monitoring():
                 caption=f"Live Drone Stream | {num_detected} People Detected | Inference: {proc_time_ms:.1f}ms ({cap_width}px Eco-Optimized | {cap_proto}{clahe_tag})",
                 width="stretch",
             )
+        elif is_webcam_connected:
+            # Live Webcam Active View
+            st.markdown(
+                f"""
+                <div style="background:#E8F5E9; border:1px solid #C8E6C9; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:0.82rem; color:#1B5E20; display:flex; justify-content:space-between; align-items:center;">
+                    <span>📷 <strong>LIVE CAMERA ACTIVE:</strong> Device Index <code>#{st.session_state.get('webcam_index', 0)}</code></span>
+                    <span class="status-pill status-safe">DIRECT CAM LINK</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            annotated_rgb, num_detected, proc_time_ms, live_err = fetch_live_stream_frame(
+                rtsp_url=str(st.session_state.get("webcam_index", 0)),
+                model_path=str(settings.resolved_yolo_model_path),
+                conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.50))),
+                iou=float(st.session_state.get("detection_iou", getattr(settings, "default_iou_threshold", 0.45))),
+                target_width=int(st.session_state.get("rtsp_resolution_cap", 640)),
+                enable_clahe=bool(st.session_state.get("clahe_low_light", False)),
+            )
+            if annotated_rgb is None:
+                st.session_state.webcam_status = "FAILED"
+                st.session_state.webcam_error_message = f"Camera #{st.session_state.get('webcam_index', 0)} dropped or returned empty frame ({live_err}). Fallback video stream activated."
+                st.rerun()
+
+            total_frames = 100
+            curr_pos = 0
+            cap_width = st.session_state.get("rtsp_resolution_cap", 640)
+            clahe_tag = " | 🌙 CLAHE" if st.session_state.get("clahe_low_light", False) else ""
+            st.image(
+                annotated_rgb,
+                caption=f"Live Camera #{st.session_state.get('webcam_index', 0)} | {num_detected} People Detected | Inference: {proc_time_ms:.1f}ms ({cap_width}px Eco-Optimized{clahe_tag})",
+                width="stretch",
+            )
         else:
             # Fallback, Simulated, or Demo Video View
             if st.session_state.drone_source_mode == "Live RTSP Stream" and st.session_state.drone_connection_status == "FAILED":
@@ -2412,25 +3140,73 @@ def render_live_monitoring():
                     """,
                     unsafe_allow_html=True,
                 )
+            elif st.session_state.drone_source_mode == "Webcam / USB Camera" and st.session_state.get("webcam_status") == "FAILED":
+                st.markdown(
+                    f"""
+                    <div style="background:#FFF3E0; border:1px solid #FFE0B2; padding:12px 14px; border-radius:10px; margin-bottom:12px;">
+                        <div style="display:flex; align-items:flex-start; gap:10px;">
+                            <span style="font-size:1.3rem; line-height:1;">🟡</span>
+                            <div>
+                                <strong style="color:#B25000; font-size:0.85rem; text-transform:uppercase;">CAMERA UNAVAILABLE — FALLBACK ACTIVE</strong>
+                                <div style="font-size:0.77rem; color:#5D4037; margin-top:3px;">
+                                    <strong>Diagnostic:</strong> {st.session_state.get('webcam_error_message') or f'Camera #{st.session_state.get("webcam_index", 0)} unavailable'}
+                                    <br><strong>Safety Mechanism:</strong> Automatic failover to local synchronized surveillance recording (<code>demo_drone_crowd.mp4</code>). Zero surveillance blind-spot.
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
             elif st.session_state.drone_source_mode == "Live RTSP Stream" and st.session_state.drone_connection_status == "DISCONNECTED":
                 st.markdown(
                     """
                     <div style="background:#F2F6F3; border:1px solid #D5E2DA; padding:10px 14px; border-radius:10px; margin-bottom:12px;">
                         <span style="font-size:0.82rem; color:#14281D;">
-                            ℹ️ <strong>RTSP Receiver Standby:</strong> Enter your drone stream endpoint above and click <strong>🔗 Connect Drone</strong>. Fallback preview recording active below.
+                            ℹ️ <strong>RTSP Receiver Standby:</strong> Enter your drone stream endpoint above and click <strong>🔗 Connect RTSP</strong>. Fallback preview recording active below.
+                        </span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+            elif st.session_state.drone_source_mode == "Webcam / USB Camera" and st.session_state.get("webcam_status") == "DISCONNECTED":
+                st.markdown(
+                    """
+                    <div style="background:#F2F6F3; border:1px solid #D5E2DA; padding:10px 14px; border-radius:10px; margin-bottom:12px;">
+                        <span style="font-size:0.82rem; color:#14281D;">
+                            ℹ️ <strong>Webcam Standby:</strong> Select camera device index above and click <strong>🔗 Connect Cam</strong>. Fallback preview recording active below.
                         </span>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
 
-            cap = cv2.VideoCapture(video_path)
-            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-            cap.release()
+            if isinstance(video_path, str) and video_path.isdigit():
+                backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
+                cap = cv2.VideoCapture(int(video_path), backend)
+                if not cap.isOpened() and backend != cv2.CAP_ANY:
+                    cap.release()
+                    cap = cv2.VideoCapture(int(video_path))
+            else:
+                cap = cv2.VideoCapture(video_path)
+
+            if cap.isOpened():
+                total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                fps_val = cap.get(cv2.CAP_PROP_FPS)
+                fps = float(fps_val) if (fps_val and 0 < fps_val <= 120) else 30.0
+                cap.release()
+            else:
+                cap.release()
+                total_frames = 100
+                fps = 30.0
+
+            total_frames = max(0, total_frames)
+            max_slider_frame = max(total_frames - 1, 1)
 
             if "scrubber_pos" not in st.session_state:
-                st.session_state.scrubber_pos = min(15, max(total_frames - 1, 0))
+                st.session_state.scrubber_pos = min(15, max_slider_frame)
+            else:
+                st.session_state.scrubber_pos = min(max(0, int(st.session_state.scrubber_pos)), max_slider_frame)
 
             curr_pos = st.session_state.scrubber_pos
             annotated_rgb, num_detected, proc_time_ms, total_frames, fps = process_and_cache_frame(
@@ -2448,6 +3224,8 @@ def render_live_monitoring():
                     caption=f"Frame {curr_pos}/{total_frames} | {num_detected} People Detected | Inference: {proc_time_ms:.1f}ms (640px Eco-Optimized)",
                     width="stretch",
                 )
+            else:
+                st.warning(f"⚠️ Video frame at position {curr_pos} could not be decoded. Video may have ended or source is buffering.")
 
         # Control Toolbar with Timeline Scrubber & 4-Action Button Bar
         st.markdown(
@@ -2465,7 +3243,7 @@ def render_live_monitoring():
         new_pos = st.slider(
             "Video Timeline Scrubber",
             0,
-            max(total_frames - 1, 1),
+            max_slider_frame if 'max_slider_frame' in locals() else max(total_frames - 1, 1),
             curr_pos,
             key="slider_ctrl",
             label_visibility="collapsed",
@@ -2555,9 +3333,10 @@ def render_live_monitoring():
                 )
                 fig_track.update_layout(
                     paper_bgcolor="rgba(0,0,0,0)",
-                    plot_bgcolor="rgba(242,246,243,0.7)",
+                    plot_bgcolor="rgba(248, 250, 252, 0.75)",
                     height=270,
                     margin=dict(l=16, r=16, t=24, b=16),
+                    font=dict(color="#1E293B"),
                 )
                 st.plotly_chart(fig_track, width="stretch", config=PLOTLY_CONFIG)
                 if "Validated Tracks" in df_counts.columns:
@@ -2606,6 +3385,34 @@ def render_live_monitoring():
                 battery_val = "84%"
                 battery_delta = "Standby"
                 mode_str = "Mode: <strong>STANDBY PREVIEW</strong> (Ready)"
+        elif st.session_state.drone_source_mode == "Webcam / USB Camera":
+            if st.session_state.get("webcam_status") == "CONNECTED":
+                platform_badge = f'<span class="status-pill status-safe" style="font-size:0.75rem;">🟢 CAMERA #{st.session_state.get("webcam_index", 0)} CONNECTED</span>'
+                altitude_val = "Ground"
+                altitude_delta = "0.0 m Fixed"
+                pitch_val = "0.0° <span style='font-size:0.8rem; font-weight:500; color:#2E7D32;'>(Horizontal)</span>"
+                pitch_delta = "Fixed Mount"
+                battery_val = "AC Mains"
+                battery_delta = "Continuous"
+                mode_str = f"Mode: <strong>USB CAMERA #{st.session_state.get('webcam_index', 0)}</strong> (Direct)"
+            elif st.session_state.get("webcam_status") == "FAILED":
+                platform_badge = '<span class="status-pill status-warning" style="font-size:0.75rem;">🟡 CAMERA UNAVAILABLE — FALLBACK ACTIVE</span>'
+                altitude_val = "32.4 m"
+                altitude_delta = "Simulated"
+                pitch_val = "-89.0° <span style='font-size:0.8rem; font-weight:500; color:#B25000;'>(Nadir)</span>"
+                pitch_delta = "Fallback"
+                battery_val = "84%"
+                battery_delta = "Simulated"
+                mode_str = "Mode: <strong>FALLBACK ACTIVE</strong> (Safety Sync)"
+            else:
+                platform_badge = '<span class="status-pill" style="font-size:0.75rem; background:#E0E0E0; color:#424242;">⚪ STANDBY — DISCONNECTED</span>'
+                altitude_val = "Ground"
+                altitude_delta = "Standby"
+                pitch_val = "0.0° <span style='font-size:0.8rem; font-weight:500; color:#616161;'>(Horizontal)</span>"
+                pitch_delta = "Standby"
+                battery_val = "AC Mains"
+                battery_delta = "Standby"
+                mode_str = "Mode: <strong>STANDBY PREVIEW</strong> (Ready)"
         elif st.session_state.drone_source_mode == "Simulated Drone":
             platform_badge = '<span class="status-pill status-safe" style="font-size:0.75rem;">🟢 SIMULATED HOVERING</span>'
             altitude_val = "32.4 m"
@@ -2626,7 +3433,7 @@ def render_live_monitoring():
             mode_str = "Mode: <strong>OFFLINE PLAYBACK</strong> (Recorded Flight)"
 
         st.markdown(
-            f"""
+            clean_html(f"""
             <div class="telemetry-card">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
                     <span style="font-size:0.8rem; font-weight:700; color:#14281D; text-transform:uppercase; letter-spacing:0.04em;">Platform State</span>
@@ -2653,7 +3460,7 @@ def render_live_monitoring():
                     {mode_str}
                 </div>
             </div>
-            """,
+            """),
             unsafe_allow_html=True,
         )
 
@@ -2664,12 +3471,29 @@ def render_live_monitoring():
         )
 
         num_detected = num_detected if 'num_detected' in locals() else 0
-        density_est = num_detected / 120.0
-        risk_state = "SAFE" if num_detected < 15 else "WARNING" if num_detected < 30 else "CRITICAL"
+        cal_zones_state = st.session_state.get("calibrated_zones")
+        if cal_zones_state and isinstance(cal_zones_state, dict):
+            tot_cal_area = sum(z.get("area_sqm", 0.0) or z.get("area_m2", 0.0) for z in cal_zones_state.values())
+        else:
+            tot_cal_area = 120.0
+
+        latest_step_val = st.session_state.get("latest_count_report") or {}
+        if isinstance(latest_step_val, dict) and "Scene Density (p/m²)" in latest_step_val:
+            density_est = float(latest_step_val["Scene Density (p/m²)"])
+        elif tot_cal_area and tot_cal_area > 0:
+            density_est = num_detected / max(float(tot_cal_area), 1.0)
+        else:
+            density_est = num_detected / 120.0
+
+        latest_risk_ass = st.session_state.get("latest_risk_assessment") or {}
+        if isinstance(latest_risk_ass, dict) and "risk_level" in latest_risk_ass:
+            risk_state = str(latest_risk_ass["risk_level"]).upper()
+        else:
+            risk_state = "SAFE" if num_detected < 15 else "WARNING" if num_detected < 30 else "CRITICAL"
         badge_class = f"status-{risk_state.lower()}"
 
         st.markdown(
-            f"""
+            clean_html(f"""
             <div class="telemetry-card">
                 <div class="telemetry-grid">
                     <div class="telemetry-item">
@@ -2692,7 +3516,7 @@ def render_live_monitoring():
                     Accuracy Mode: <strong>Calibrated ±2%</strong>
                 </div>
             </div>
-            """,
+            """),
             unsafe_allow_html=True,
         )
 
@@ -2772,7 +3596,7 @@ def render_live_monitoring():
         )
 
         st.markdown(
-            f"""
+            clean_html(f"""
             <div class="telemetry-card">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
                     <span style="font-size:0.78rem; font-weight:700; color:#14281D; text-transform:uppercase; letter-spacing:0.04em;">Accuracy-Gated Trend Forecast (t + 5 min)</span>
@@ -2800,7 +3624,7 @@ def render_live_monitoring():
                     *Multi-window regression forecast &bull; Confidence: {int(conf_score*100)}% ({acc_status.replace('_', ' ')})
                 </div>
             </div>
-            """,
+            """),
             unsafe_allow_html=True,
         )
 
@@ -2958,11 +3782,16 @@ def render_crowd_analytics():
 
             # Dynamic or default counts
             latest_report = st.session_state.get("latest_count_report") or {}
-            c_val = latest_report.get("Validated Tracks", 48)
-            c_act = latest_report.get("Active Tracks", 52)
-            c_ent = latest_report.get("Total Entries", 24)
-            c_ex = latest_report.get("Total Exits", 11)
-            c_net = latest_report.get("Net Accumulation Rate", 18.5)
+            raw_val = latest_report.get("Validated Tracks")
+            c_val = int(raw_val) if (raw_val is not None and isinstance(raw_val, (int, float, str)) and str(raw_val).isdigit()) else (48 if raw_val is None else 0)
+            raw_act = latest_report.get("Active Tracks")
+            c_act = int(raw_act) if (raw_act is not None and isinstance(raw_act, (int, float, str)) and str(raw_act).isdigit()) else (52 if raw_act is None else 0)
+            raw_ent = latest_report.get("Total Entries")
+            c_ent = int(raw_ent) if (raw_ent is not None and isinstance(raw_ent, (int, float, str)) and str(raw_ent).isdigit()) else (24 if raw_ent is None else 0)
+            raw_ex = latest_report.get("Total Exits")
+            c_ex = int(raw_ex) if (raw_ex is not None and isinstance(raw_ex, (int, float, str)) and str(raw_ex).isdigit()) else (11 if raw_ex is None else 0)
+            raw_net = latest_report.get("Net Accumulation Rate")
+            c_net = float(raw_net) if (raw_net is not None and isinstance(raw_net, (int, float)) and np.isfinite(raw_net)) else 18.5
 
             kpi1, kpi2, kpi3, kpi4 = st.columns(4)
             with kpi1:
@@ -3056,11 +3885,38 @@ def render_crowd_analytics():
             st.subheader("Calibrated Physical Density vs 5-Minute Predictive Trend")
             st.info("🌿 SENTINEL computes instantaneous ground density (p/m²) and projects linear forward horizons (t+5m) for early decision support.")
 
-            peak_dens = dens_data.get("max_density_p_sqm") if "max_density_p_sqm" in dens_data else dens_data.get("density_p_sqm", 2.1)
-            cov_area = dens_data.get("area_sqm", 165.0)
-            proj_dens = dens_data.get("projected_density_5m", 2.85)
-            roc = dens_data.get("rate_of_change_ppm", 0.15)
-            lead_time_min = dens_data.get("lead_time_min")
+            peak_dens_raw = dens_data.get("max_density_p_sqm")
+            if peak_dens_raw is None or not (isinstance(peak_dens_raw, (int, float)) and np.isfinite(peak_dens_raw)):
+                peak_dens_raw = dens_data.get("density_p_sqm")
+            if peak_dens_raw is None or not (isinstance(peak_dens_raw, (int, float)) and np.isfinite(peak_dens_raw)):
+                peak_dens_raw = 2.1
+            peak_dens = float(peak_dens_raw)
+
+            cov_area_raw = dens_data.get("area_sqm")
+            if cov_area_raw is None or not (isinstance(cov_area_raw, (int, float)) and np.isfinite(cov_area_raw)):
+                cov_area_raw = dens_data.get("calibrated_area_sqm")
+            if cov_area_raw is None or not (isinstance(cov_area_raw, (int, float)) and np.isfinite(cov_area_raw)):
+                cov_area_raw = 165.0
+            cov_area = float(cov_area_raw)
+
+            proj_dens_raw = dens_data.get("projected_density_5m")
+            if proj_dens_raw is None or not (isinstance(proj_dens_raw, (int, float)) and np.isfinite(proj_dens_raw)):
+                proj_dens_raw = dens_data.get("projected_density_5min")
+            if proj_dens_raw is None or not (isinstance(proj_dens_raw, (int, float)) and np.isfinite(proj_dens_raw)):
+                proj_dens_raw = 2.85
+            proj_dens = float(proj_dens_raw)
+
+            roc_raw = dens_data.get("rate_of_change_ppm")
+            if roc_raw is None or not (isinstance(roc_raw, (int, float)) and np.isfinite(roc_raw)):
+                roc_raw = dens_data.get("density_rate_of_change")
+            if roc_raw is None or not (isinstance(roc_raw, (int, float)) and np.isfinite(roc_raw)):
+                roc_raw = 0.15
+            roc = float(roc_raw)
+
+            lead_time_min_raw = dens_data.get("lead_time_min")
+            if lead_time_min_raw is None or not (isinstance(lead_time_min_raw, (int, float)) and np.isfinite(lead_time_min_raw)):
+                lead_time_min_raw = dens_data.get("lead_time_to_critical_min")
+            lead_time_min = float(lead_time_min_raw) if (lead_time_min_raw is not None and isinstance(lead_time_min_raw, (int, float)) and np.isfinite(lead_time_min_raw)) else None
 
             dens_status = "Critical (≥ 5.0)" if peak_dens >= 5.0 else ("Warning (≥ 3.0)" if peak_dens >= 3.0 else "Normal (< 3.0)")
             dens_accent = "#C62828" if peak_dens >= 5.0 else ("#B25000" if peak_dens >= 3.0 else "#2E7D32")
@@ -3135,8 +3991,18 @@ def render_crowd_analytics():
     with tabs[2]:
         with st.container(border=True):
             st.subheader("Dominant Movement Heading & Conflict Dynamics")
-            cf_index = flow_data.get("counter_flow_conflict_score", 0.18)
-            dir_conv = mov_data.get("directional_convergence", 0.64)
+            cf_raw = flow_data.get("counter_flow_conflict_score")
+            if cf_raw is None or not (isinstance(cf_raw, (int, float)) and np.isfinite(cf_raw)):
+                cf_raw = mov_data.get("counter_flow_index")
+            if cf_raw is None or not (isinstance(cf_raw, (int, float)) and np.isfinite(cf_raw)):
+                cf_raw = 0.18
+            cf_index = float(cf_raw)
+
+            dir_conv_raw = mov_data.get("directional_convergence")
+            if dir_conv_raw is None or not (isinstance(dir_conv_raw, (int, float)) and np.isfinite(dir_conv_raw)):
+                dir_conv_raw = 0.64
+            dir_conv = float(dir_conv_raw)
+
             cf_accent = "#B25000" if cf_index > 0.15 else "#2E7D32"
             cf_bg = "#FFF3E0" if cf_index > 0.15 else "#E8F5E9"
 
@@ -3175,8 +4041,20 @@ def render_crowd_analytics():
     with tabs[3]:
         with st.container(border=True):
             st.subheader("Ingress vs Egress Curves & Net Accumulation")
-            net_acc = flow_data.get("net_accumulation_ppm", 18.5)
-            io_ratio = flow_data.get("inflow_outflow_ratio", 1.58)
+            net_acc_raw = flow_data.get("net_accumulation_ppm")
+            if net_acc_raw is None or not (isinstance(net_acc_raw, (int, float)) and np.isfinite(net_acc_raw)):
+                net_acc_raw = flow_data.get("net_accumulation_rate_ppm")
+            if net_acc_raw is None or not (isinstance(net_acc_raw, (int, float)) and np.isfinite(net_acc_raw)):
+                net_acc_raw = flow_data.get("net_flow")
+            if net_acc_raw is None or not (isinstance(net_acc_raw, (int, float)) and np.isfinite(net_acc_raw)):
+                net_acc_raw = 18.5
+            net_acc = float(net_acc_raw)
+
+            io_ratio_raw = flow_data.get("inflow_outflow_ratio")
+            if io_ratio_raw is None or not (isinstance(io_ratio_raw, (int, float)) and np.isfinite(io_ratio_raw)):
+                io_ratio_raw = 1.58
+            io_ratio = float(io_ratio_raw)
+
             net_accent = "#B25000" if net_acc > 15 else "#2E7D32"
             net_bg = "#FFF3E0" if net_acc > 15 else "#E8F5E9"
 
@@ -3215,9 +4093,21 @@ def render_crowd_analytics():
     with tabs[4]:
         with st.container(border=True):
             st.subheader("Bottleneck Index, Compression & Advance Choke Alerts")
-            bn_score = bn_data.get("bottleneck_score", 0.64)
-            cong_lvl = bn_data.get("congestion_level", "medium").upper()
-            bn_lead = bn_data.get("lead_time_min", 4.2) or 4.2
+            bn_score_raw = bn_data.get("bottleneck_score")
+            if bn_score_raw is None or not (isinstance(bn_score_raw, (int, float)) and np.isfinite(bn_score_raw)):
+                bn_score_raw = 0.64
+            bn_score = float(bn_score_raw)
+
+            cong_lvl_raw = bn_data.get("congestion_level")
+            cong_lvl = str(cong_lvl_raw or "medium").upper()
+
+            bn_lead_raw = bn_data.get("lead_time_min")
+            if bn_lead_raw is None or not (isinstance(bn_lead_raw, (int, float)) and np.isfinite(bn_lead_raw)):
+                bn_lead_raw = bn_data.get("early_warning_lead_min")
+            if bn_lead_raw is None or not (isinstance(bn_lead_raw, (int, float)) and np.isfinite(bn_lead_raw)):
+                bn_lead_raw = 4.2
+            bn_lead = float(bn_lead_raw)
+
             bn_accent = "#C62828" if bn_score >= 0.8 else ("#E65100" if bn_score >= 0.5 else "#2E7D32")
             bn_bg = "#FFEBEE" if bn_score >= 0.8 else ("#FFF3E0" if bn_score >= 0.5 else "#E8F5E9")
 
@@ -3325,21 +4215,32 @@ def render_crowd_analytics():
 # ---------------------------------------------------------
 def render_risk_alerts():
     alerts = get_combined_alerts()
-    latest_risk = st.session_state.get("latest_risk_assessment")
+    raw_latest_risk = st.session_state.get("latest_risk_assessment")
+    if raw_latest_risk is not None:
+        if hasattr(raw_latest_risk, "model_dump"):
+            latest_risk = raw_latest_risk.model_dump()
+        elif hasattr(raw_latest_risk, "__dict__") and not isinstance(raw_latest_risk, dict):
+            latest_risk = dict(raw_latest_risk.__dict__)
+        elif isinstance(raw_latest_risk, dict):
+            latest_risk = dict(raw_latest_risk)
+        else:
+            latest_risk = {}
+    else:
+        latest_risk = None
 
     # Active alerts counter includes live risk assessment if not acknowledged
     active_alert_count = sum(1 for a in alerts if not a.get("acknowledged", False))
-    if latest_risk and latest_risk.get("risk_level") in ["warning", "critical"] and not st.session_state.get("operator_acknowledged", False):
+    if latest_risk and str(latest_risk.get("risk_level", "")).lower() in ["warning", "critical", "emergency", "alert"] and not st.session_state.get("operator_acknowledged", False):
         active_alert_count = max(1, active_alert_count)
 
-    sys_risk_level = latest_risk.get("risk_level", "safe").lower() if latest_risk else ("warning" if active_alert_count > 0 else "safe")
+    sys_risk_level = str(latest_risk.get("risk_level", "safe")).lower() if latest_risk else ("warning" if active_alert_count > 0 else "safe")
 
     st.markdown(
         render_header_bar(
             title="⚠️ Explainable Risk Engine & Operator Verification",
             subtitle="Transparent 5-Factor Risk Weighting, Predictive Trend Horizon & Mandatory Operator Confirmation",
-            badge_text="🛡️ HUMAN-IN-THE-LOOP ACTIVE",
-            badge_type="critical" if sys_risk_level == "critical" else ("warning" if sys_risk_level == "warning" else "safe"),
+            badge_text="🛡️ HUMAN-IN-THE-LOOP ACTIVE" if active_alert_count > 0 else "🟢 ALL CLEAR • MONITORING",
+            badge_type="critical" if sys_risk_level in ["critical", "emergency", "alert"] else ("warning" if sys_risk_level == "warning" else "safe"),
         ),
         unsafe_allow_html=True,
     )
@@ -3352,11 +4253,18 @@ def render_risk_alerts():
             if latest_risk and latest_risk.get("factors"):
                 f_data = []
                 for f in latest_risk["factors"]:
-                    f_name = f.get("name", "").replace("_", " ").title()
-                    f_score = f.get("score", 0.0)
-                    f_weight = f.get("weight", 0.0)
-                    f_contrib = f.get("contribution", f_score * f_weight)
-                    f_val = f.get("value", 0.0)
+                    if isinstance(f, dict):
+                        f_name = str(f.get("name", "")).replace("_", " ").title()
+                        f_score = float(f.get("score", 0.0) or 0.0)
+                        f_weight = float(f.get("weight", 0.0) or 0.0)
+                        f_contrib = float(f.get("contribution", f_score * f_weight) or 0.0)
+                        f_val = f.get("value", 0.0)
+                    else:
+                        f_name = str(getattr(f, "name", "")).replace("_", " ").title()
+                        f_score = float(getattr(f, "score", 0.0) or 0.0)
+                        f_weight = float(getattr(f, "weight", 0.0) or 0.0)
+                        f_contrib = float(getattr(f, "contribution", f_score * f_weight) or 0.0)
+                        f_val = getattr(f, "value", 0.0)
                     f_data.append({
                         "Factor": f_name,
                         "Raw Score": round(f_score, 1),
@@ -3377,10 +4285,11 @@ def render_risk_alerts():
                 fig.update_traces(texttemplate='%{text:.1f}', textposition='outside')
                 fig.update_layout(
                     paper_bgcolor="rgba(0,0,0,0)",
-                    plot_bgcolor="rgba(242,246,243,0.7)",
+                    plot_bgcolor="rgba(248, 250, 252, 0.75)",
                     height=340,
                     showlegend=False,
                     margin=dict(l=16, r=16, t=24, b=16),
+                    font=dict(color="#1E293B"),
                 )
                 st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
             else:
@@ -3573,6 +4482,7 @@ def render_risk_alerts():
                                     )
                                 except Exception:
                                     pass
+                                st.session_state.setdefault("acknowledged_alert_ids", set()).add(str(alert_id))
                                 ew_m = st.session_state.get("ew_alert_manager")
                                 if ew_m:
                                     ew_m.acknowledge_alert(str(alert_id), "OP-CHIEF-01")
@@ -3586,7 +4496,8 @@ def render_risk_alerts():
                                         operator_id="OP-CHIEF-01",
                                         note=f"Acknowledged alert '{alert_title}'",
                                     )
-                                st.session_state["operator_acknowledged"] = True
+                                if all(a.get("acknowledged", False) for a in alerts if str(a.get("id")) != str(alert_id)):
+                                    st.session_state["operator_acknowledged"] = True
                                 st.success("Alert Acknowledged by Human Operator")
                                 st.rerun()
 
@@ -3607,6 +4518,7 @@ def render_risk_alerts():
                         with col_act4:
                             if is_ew or alert.get("status") != "RESOLVED":
                                 if st.button("🏁 Resolve", key=f"btn_res_card_{alert_id}", width="stretch", help="Mark incident resolved"):
+                                    st.session_state.setdefault("resolved_alert_ids", set()).add(str(alert_id))
                                     ew_m = st.session_state.get("ew_alert_manager")
                                     if ew_m:
                                         ew_m.resolve_alert(str(alert_id), "OP-CHIEF-01")

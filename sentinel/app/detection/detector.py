@@ -46,7 +46,7 @@ class BaseDetector(ABC):
     def validate_input(self, frame: "np.ndarray") -> bool:
         if frame is None:
             return False
-        if frame.ndim != 3:
+        if not hasattr(frame, "ndim") or frame.ndim != 3:
             return False
         if frame.shape[2] != 3:
             return False

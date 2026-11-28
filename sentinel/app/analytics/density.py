@@ -20,8 +20,10 @@ from app.tracking.models import Track
 
 def calculate_zone_density(count: int, area_sqm: Optional[float] = None, fallback_area: float = 100.0) -> float:
     """Compute physical ground density in people/m² with safe area fallback."""
-    area = area_sqm if (area_sqm is not None and area_sqm > 0) else fallback_area
-    return round(float(count / max(area, 0.1)), 3)
+    valid_count = max(0, int(count)) if np.isfinite(count) else 0
+    area = area_sqm if (area_sqm is not None and np.isfinite(area_sqm) and area_sqm > 0) else fallback_area
+    area = area if (np.isfinite(area) and area > 0) else 100.0
+    return round(float(valid_count / max(area, 0.1)), 3)
 
 
 def calculate_density_rate_of_change(
@@ -32,15 +34,26 @@ def calculate_density_rate_of_change(
     Compute rate-of-change in persons/(m² * min) from a rolling timestamp-density history.
     history: [(timestamp, density), ...]
     """
-    if len(history) < 2:
+    if not history or not isinstance(history, (list, tuple)) or len(history) < 2:
         return 0.0
-    t0, d0 = history[0]
-    t1, d1 = history[-1]
+    valid_points = [
+        (float(p[0]), float(p[1]))
+        for p in history
+        if isinstance(p, (tuple, list)) and len(p) >= 2 and p[0] is not None and p[1] is not None
+        and np.isfinite(p[0]) and np.isfinite(p[1])
+    ]
+    if len(valid_points) < 2:
+        return 0.0
+    t0, d0 = valid_points[0]
+    t1, d1 = valid_points[-1]
     dt = t1 - t0
     if dt < min_dt_seconds:
         return 0.0
     rate_per_sec = (d1 - d0) / dt
-    return round(float(rate_per_sec * 60.0), 4)
+    res = rate_per_sec * 60.0
+    if not np.isfinite(res):
+        return 0.0
+    return round(float(res), 4)
 
 
 def project_density_trend(
@@ -49,6 +62,8 @@ def project_density_trend(
     horizon_minutes: float = 5.0
 ) -> float:
     """Linear predictive forward horizon projection at t + horizon_minutes."""
+    if not (np.isfinite(current_density) and np.isfinite(rate_per_min)):
+        return 0.0
     projected = current_density + (rate_per_min * horizon_minutes)
     return max(0.0, round(float(projected), 3))
 
@@ -60,6 +75,8 @@ def estimate_lead_time_to_threshold(
     horizon_minutes: float = 5.0,
 ) -> Optional[float]:
     """Estimate advance minutes until density breaches critical threshold."""
+    if not (np.isfinite(current_density) and np.isfinite(rate_per_min) and np.isfinite(threshold)):
+        return None
     if current_density >= threshold:
         return 0.0
     if rate_per_min <= 0.01:
@@ -116,6 +133,11 @@ class DensityEstimator:
             return 0.0
         score = min(100.0, (max_density ** 1.5) * 8.0)
         return round(score / 100.0, 4)
+
+    def reset(self):
+        """Reset internal history and state."""
+        if hasattr(self.analyzer, "reset"):
+            self.analyzer.reset()
 
 
 __all__ = [

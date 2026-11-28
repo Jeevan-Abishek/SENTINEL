@@ -148,11 +148,33 @@ class TestYOLOPersonDetectorInference:
         assert result.image_height == 360
         assert result.processing_time_ms >= 0
 
+    def test_none_or_empty_frame_returns_empty_result(self, detector):
+        res_none = detector.detect(None)
+        assert isinstance(res_none, DetectionResult)
+        assert res_none.count == 0
+
+        res_empty = detector.detect(np.array([]))
+        assert isinstance(res_empty, DetectionResult)
+        assert res_empty.count == 0
+
+        res_zero = detector.detect(np.zeros((0, 640, 3), dtype=np.uint8))
+        assert isinstance(res_zero, DetectionResult)
+        assert res_zero.count == 0
+
     def test_invalid_input_frame_raises_error(self, detector):
         with pytest.raises(InferenceError):
-            detector.detect(None)
+            detector.detect("not_an_array")
         with pytest.raises(InferenceError):
-            detector.detect(np.zeros((100, 100), dtype=np.uint8))  # 2D instead of 3D
+            detector.detect(12345)
+
+    def test_grayscale_and_4channel_bgra_supported(self, detector):
+        res_gray = detector.detect(np.full((100, 100), 128, dtype=np.uint8))
+        assert isinstance(res_gray, DetectionResult)
+        assert res_gray.count == 0
+
+        res_bgra = detector.detect(np.full((100, 100, 4), 128, dtype=np.uint8))
+        assert isinstance(res_bgra, DetectionResult)
+        assert res_bgra.count == 0
 
     def test_real_video_frame_person_detection(self, detector):
         video_path = str(settings.sample_videos_dir / "demo_drone_crowd.mp4")

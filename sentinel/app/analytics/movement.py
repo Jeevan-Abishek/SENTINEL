@@ -20,12 +20,14 @@ from app.tracking.models import Track
 
 def compute_vector_speed(vx: float, vy: float) -> float:
     """Compute Euclidean velocity magnitude."""
+    if not (np.isfinite(vx) and np.isfinite(vy)):
+        return 0.0
     return float(np.sqrt(vx * vx + vy * vy))
 
 
 def compute_heading_degrees(vx: float, vy: float) -> float:
     """Compute heading angle in degrees normalized to [0.0, 360.0)."""
-    if vx == 0 and vy == 0:
+    if not (np.isfinite(vx) and np.isfinite(vy)) or (vx == 0 and vy == 0):
         return 0.0
     rad = np.arctan2(vy, vx)
     deg = float(np.degrees(rad))
@@ -39,8 +41,11 @@ def compute_stagnation_ratio(speeds: List[float], threshold: float = 5.0) -> Tup
     """
     if not speeds:
         return 0.0, 0
-    stagnant = sum(1 for s in speeds if s < threshold)
-    return round(float(stagnant / len(speeds)), 3), stagnant
+    valid_speeds = [s for s in speeds if np.isfinite(s)]
+    if not valid_speeds:
+        return 0.0, 0
+    stagnant = sum(1 for s in valid_speeds if s < threshold)
+    return round(float(stagnant / len(valid_speeds)), 3), stagnant
 
 
 def compute_directional_convergence(
@@ -54,11 +59,20 @@ def compute_directional_convergence(
     if len(centroids) < 2 or len(centroids) != len(velocities):
         return 0.0
 
-    c_arr = np.array(centroids, dtype=np.float32)
+    valid_pairs = []
+    for c, v in zip(centroids, velocities):
+        if c is not None and v is not None and len(c) >= 2 and len(v) >= 2:
+            if np.isfinite(c[0]) and np.isfinite(c[1]) and np.isfinite(v[0]) and np.isfinite(v[1]):
+                valid_pairs.append((c, v))
+
+    if len(valid_pairs) < 2:
+        return 0.0
+
+    c_arr = np.array([p[0] for p in valid_pairs], dtype=np.float32)
     center = np.mean(c_arr, axis=0)
 
     inward_alignments = []
-    for (cx, cy), (vx, vy) in zip(centroids, velocities):
+    for (cx, cy), (vx, vy) in valid_pairs:
         dx = center[0] - cx
         dy = center[1] - cy
         dist = np.sqrt(dx * dx + dy * dy)
@@ -98,6 +112,11 @@ class MovementAnalyzerWrapper:
     def get_normalized_risk_score(self, movement_result: MovementResult) -> float:
         """Returns normalized 0.0 - 1.0 movement risk score for Risk Engine."""
         return min(1.0, max(0.0, round(movement_result.risk_score / 100.0, 4)))
+
+    def reset(self):
+        """Reset internal history and state."""
+        if hasattr(self.analyzer, "reset"):
+            self.analyzer.reset()
 
 
 __all__ = [

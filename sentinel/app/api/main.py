@@ -7,14 +7,16 @@ and health/status monitoring for drone aerial crowd safety surveillance.
 import sys
 import asyncio
 import json
+from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import List, Optional, Dict, Any
 from loguru import logger
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database.base import init_db, close_db, engine
@@ -89,6 +91,36 @@ async def global_exception_handler(request: Request, exc: Exception):
 # Include REST routes and WebSocket routes
 app.include_router(api_router)
 app.include_router(ws_router)
+
+# Mount static files if directory exists
+_static_candidates = [
+    Path("static"),
+    Path("sentinel/static"),
+    Path(__file__).resolve().parent.parent.parent / "static",
+    Path(__file__).resolve().parent.parent / "static",
+]
+for _sc in _static_candidates:
+    if _sc.exists():
+        app.mount("/static", StaticFiles(directory=str(_sc)), name="static")
+        break
+
+
+@app.get("/", response_class=HTMLResponse, tags=["dashboard"])
+@app.get("/dashboard", response_class=HTMLResponse, tags=["dashboard"])
+async def serve_dashboard():
+    """Serves the executive light-theme glassmorphic crowd intelligence dashboard."""
+    candidates = [
+        Path("dashboard/index.html"),
+        Path("sentinel/dashboard/index.html"),
+        Path("static/index.html"),
+        Path("sentinel/static/index.html"),
+        Path(__file__).resolve().parent.parent.parent / "dashboard" / "index.html",
+        Path(__file__).resolve().parent.parent.parent / "sentinel" / "dashboard" / "index.html",
+    ]
+    for c in candidates:
+        if c.exists():
+            return HTMLResponse(content=c.read_text(encoding="utf-8"))
+    return HTMLResponse("<h1>SENTINEL — Eco-Safety Command</h1><p>Dashboard HTML not found.</p>")
 
 
 @app.get("/health", tags=["system"])

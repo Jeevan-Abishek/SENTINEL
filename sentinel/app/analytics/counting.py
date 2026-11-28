@@ -101,17 +101,22 @@ class LineCrossCounter:
             if track_id is None:
                 continue
 
-            # Ground contact footprint point preferred for tilted camera accuracy
-            if hasattr(track, "foot_xy") and track.foot_xy is not None:
-                curr_pos = (float(track.foot_xy[0]), float(track.foot_xy[1]))
-            elif hasattr(track, "center_xy") and track.center_xy is not None:
-                curr_pos = (float(track.center_xy[0]), float(track.center_xy[1]))
-            elif hasattr(track, "centroid") and track.centroid is not None:
-                curr_pos = (float(track.centroid[0]), float(track.centroid[1]))
-            elif hasattr(track, "bbox") and track.bbox is not None:
-                b = track.bbox
-                curr_pos = ((float(b[0]) + float(b[2])) / 2.0, float(b[3]))
-            else:
+            try:
+                # Ground contact footprint point preferred for tilted camera accuracy
+                if hasattr(track, "foot_xy") and track.foot_xy is not None:
+                    curr_pos = (float(track.foot_xy[0]), float(track.foot_xy[1]))
+                elif hasattr(track, "center_xy") and track.center_xy is not None:
+                    curr_pos = (float(track.center_xy[0]), float(track.center_xy[1]))
+                elif hasattr(track, "centroid") and track.centroid is not None:
+                    curr_pos = (float(track.centroid[0]), float(track.centroid[1]))
+                elif hasattr(track, "bbox") and track.bbox is not None:
+                    b = track.bbox
+                    curr_pos = ((float(b[0]) + float(b[2])) / 2.0, float(b[3]))
+                else:
+                    continue
+                if not np.isfinite(curr_pos[0]) or not np.isfinite(curr_pos[1]):
+                    continue
+            except (ValueError, TypeError, IndexError):
                 continue
 
             if track_id in self._prev_positions:
@@ -119,8 +124,9 @@ class LineCrossCounter:
                 prev_pos = (prev_x, prev_y)
 
                 last_cross_f = self._last_crossed.get(track_id, -9999)
-                # Require frame gap <= 30 and outside debounce cooldown
-                if (frame_number - prev_frame <= 30) and (frame_number - last_cross_f >= self.cooldown_frames):
+                # Require forward frame advance (1 <= gap <= 30) and outside debounce cooldown
+                frame_gap = frame_number - prev_frame
+                if (1 <= frame_gap <= 30) and (frame_number - last_cross_f >= self.cooldown_frames):
                     if self._segments_intersect(self.p1, self.p2, prev_pos, curr_pos):
                         prev_cross = self._cross_product_orientation(prev_pos)
                         curr_cross = self._cross_product_orientation(curr_pos)
@@ -294,6 +300,11 @@ class ScenePeopleCounter:
             reid_matches = getattr(tracks, "reid_matches", reid_matches)
         elif isinstance(tracks, list):
             track_list = tracks
+        elif hasattr(tracks, "__iter__"):
+            try:
+                track_list = list(tracks)
+            except Exception:
+                track_list = []
 
         active_tids = []
         validated_tids = []
@@ -405,8 +416,8 @@ class ScenePeopleCounter:
             inflow_rate_ppm=inflow_rate_ppm,
             outflow_rate_ppm=outflow_rate_ppm,
             net_flow_rate_ppm=net_flow_rate_ppm,
-            active_track_ids=active_tids,
-            validated_track_ids=validated_tids,
+            active_track_ids=list(dict.fromkeys(active_tids)),
+            validated_track_ids=list(dict.fromkeys(validated_tids)),
         )
         self.latest_report = report
         return report
@@ -422,6 +433,30 @@ class ScenePeopleCounter:
     def get_total_count(self, only_validated: bool = True) -> int:
         return len(self.validated_tracks) if only_validated else len(self.active_tracks)
 
+    def get_unique_count(self) -> int:
+        return len(self.total_unique_seen)
+
+    def get_active_count(self) -> int:
+        return len(self.active_tracks)
+
+    def get_validated_count(self) -> int:
+        return len(self.validated_tracks)
+
+    def get_tentative_count(self) -> int:
+        return len(self.tentative_tracks)
+
+    def get_net_flow(self) -> int:
+        return self.latest_report.net_flow if self.latest_report else 0
+
+    def get_inflow_rate_ppm(self) -> float:
+        return self.latest_report.inflow_rate_ppm if self.latest_report else 0.0
+
+    def get_outflow_rate_ppm(self) -> float:
+        return self.latest_report.outflow_rate_ppm if self.latest_report else 0.0
+
+    def get_net_flow_rate_ppm(self) -> float:
+        return self.latest_report.net_flow_rate_ppm if self.latest_report else 0.0
+
     def reset(self):
         """Reset scene counters and zone states."""
         self.active_tracks.clear()
@@ -430,12 +465,7 @@ class ScenePeopleCounter:
         self.total_unique_seen.clear()
         self.latest_report = None
         for zc in self.zone_counters.values():
-            zc.current_count = 0
-            zc.entries = 0
-            zc.exits = 0
-            zc.unique_tracks.clear()
-            zc.track_states.clear()
-            zc.validated_count = 0
+            zc.reset()
         for lc in self.line_counters.values():
             lc.reset()
 

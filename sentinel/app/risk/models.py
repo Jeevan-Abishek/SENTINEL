@@ -43,6 +43,17 @@ class RiskLevel(str, Enum):
     def priority(self) -> int:
         return 0 if self == RiskLevel.SAFE else (1 if self == RiskLevel.WARNING else 2)
 
+    @classmethod
+    def from_str(cls, val: Any) -> "RiskLevel":
+        if isinstance(val, cls):
+            return val
+        s = str(val or "").lower().strip()
+        if "crit" in s or "emerg" in s or "alert" in s or "severe" in s:
+            return cls.CRITICAL
+        elif "warn" in s or "high" in s or "elevat" in s:
+            return cls.WARNING
+        return cls.SAFE
+
 
 class AlertSeverity(str, Enum):
     INFO = "info"

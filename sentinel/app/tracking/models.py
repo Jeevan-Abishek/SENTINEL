@@ -55,11 +55,11 @@ class Track(BaseModel):
 
     @property
     def width(self) -> float:
-        return self.x2 - self.x1
+        return max(0.0, self.x2 - self.x1)
 
     @property
     def height(self) -> float:
-        return self.y2 - self.y1
+        return max(0.0, self.y2 - self.y1)
 
     @property
     def center_x(self) -> float:
@@ -91,18 +91,27 @@ class Track(BaseModel):
     def aspect_ratio(self) -> float:
         """Width / Height ratio (crucial for drone top-down filtering)."""
         h = self.height
-        return (self.width / h) if h > 0 else 0.0
+        return (self.width / h) if h > 0.0 else 0.0
 
     def to_xywh(self) -> list[float]:
         return [self.x1, self.y1, self.width, self.height]
 
     def get_velocity(self, frame_rate: float = 30.0) -> list[float]:
-        if len(self.centroid_history) < 2:
+        if not self.centroid_history or len(self.centroid_history) < 2:
             return [0.0, 0.0]
-        prev = np.array(self.centroid_history[-2])
-        curr = np.array(self.centroid_history[-1])
-        velocity = (curr - prev) * frame_rate
-        return velocity.tolist()
+        try:
+            p0 = self.centroid_history[-2]
+            p1 = self.centroid_history[-1]
+            if not p0 or not p1 or len(p0) < 2 or len(p1) < 2:
+                return [0.0, 0.0]
+            prev = np.array(p0[:2], dtype=np.float32)
+            curr = np.array(p1[:2], dtype=np.float32)
+            if any(np.isnan(prev)) or any(np.isnan(curr)) or any(np.isinf(prev)) or any(np.isinf(curr)):
+                return [0.0, 0.0]
+            velocity = (curr - prev) * float(frame_rate)
+            return [float(velocity[0]), float(velocity[1])]
+        except Exception:
+            return [0.0, 0.0]
 
     @property
     def velocity_xy(self) -> tuple[float, float]:
@@ -112,7 +121,7 @@ class Track(BaseModel):
 
     def get_speed(self, frame_rate: float = 30.0) -> float:
         vel = self.get_velocity(frame_rate)
-        return float(np.linalg.norm(vel))
+        return float(np.hypot(vel[0], vel[1]))
 
     @property
     def speed(self) -> float:
@@ -121,7 +130,7 @@ class Track(BaseModel):
 
     def get_direction(self, frame_rate: float = 30.0) -> float:
         vel = self.get_velocity(frame_rate)
-        if vel[0] == 0 and vel[1] == 0:
+        if vel[0] == 0.0 and vel[1] == 0.0:
             return 0.0
         return float(np.arctan2(vel[1], vel[0]))
 

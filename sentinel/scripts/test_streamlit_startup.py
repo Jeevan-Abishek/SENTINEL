@@ -1,5 +1,5 @@
 """
-Verifies that the SENTINEL Streamlit dashboard launches cleanly without runtime exceptions.
+Verifies that both dashboard/app.py and sentinel/dashboard/app.py launch cleanly without runtime exceptions.
 """
 
 import subprocess
@@ -7,45 +7,46 @@ import sys
 import time
 
 python_exe = sys.executable
-cmd = [
-    python_exe,
-    "-m",
-    "streamlit",
-    "run",
-    "sentinel/dashboard/app.py",
-    "--server.headless=true",
-    "--server.port=8515",
-    "--browser.serverAddress=localhost",
-    "--server.enableCORS=false",
-    "--server.enableXsrfProtection=false",
-]
 
-print(f"Launching Streamlit test: {' '.join(cmd)}")
-proc = subprocess.Popen(
-    cmd,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-    text=True,
-)
+for app_target, port in [("dashboard/app.py", 8515), ("sentinel/dashboard/app.py", 8516)]:
+    cmd = [
+        python_exe,
+        "-m",
+        "streamlit",
+        "run",
+        app_target,
+        "--server.headless=true",
+        f"--server.port={port}",
+        "--browser.serverAddress=localhost",
+        "--server.enableCORS=false",
+        "--server.enableXsrfProtection=false",
+    ]
 
-time.sleep(4.0)
+    print(f"Launching Streamlit test for {app_target} on port {port}...")
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
 
-# Check if process crashed immediately
-poll = proc.poll()
-if poll is not None:
-    stdout, stderr = proc.communicate()
-    print("FAILED: Streamlit exited prematurely with code", poll)
-    print("STDOUT:", stdout)
-    print("STDERR:", stderr)
-    sys.exit(1)
+    time.sleep(4.5)
 
-# Process is running cleanly! Terminate test process
-proc.terminate()
-try:
-    proc.wait(timeout=3)
-except Exception:
-    proc.kill()
+    poll = proc.poll()
+    if poll is not None:
+        stdout, stderr = proc.communicate()
+        print(f"FAILED: {app_target} exited prematurely with code", poll)
+        print("STDOUT:", stdout)
+        print("STDERR:", stderr)
+        sys.exit(1)
 
-print("✓ Streamlit dashboard started cleanly and remained stable with zero runtime errors!")
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except Exception:
+        proc.kill()
+
+    print(f"✓ {app_target} started cleanly and remained stable with zero runtime errors!")
+
+print("\nALL STREAMLIT TARGETS PASSED HEADLESS STARTUP VERIFICATION!")
 sys.exit(0)
-

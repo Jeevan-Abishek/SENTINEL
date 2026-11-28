@@ -1,7 +1,15 @@
 """
-Unit tests for People Count & Tracking module (Phase 10).
-Verifies active count, zone-wise counts, foot-contact polygon containment,
-virtual gate line-crossing, anti-flicker debouncing, and ScenePeopleCounter aggregation.
+Comprehensive test suite for People Count & Tracking module (SENTINEL).
+Mirrors and expands unit/test_counting.py with full edge-case validations:
+- Foot-contact ground plane polygon containment
+- Validated vs tentative candidate filtering
+- Anti-flicker virtual gate line crossing and debouncing
+- Rolling ingress/egress PPM rate calculations
+- ScenePeopleCounter multi-zone aggregation and SceneCountReport
+- Re-entry tracking across zone boundaries
+- Corrupt/NaN coordinates and empty frame resilience
+- Reset handling and state persistence
+- Backward-compatible PeopleCounter wrapper
 """
 
 import pytest
@@ -90,7 +98,6 @@ class TestEnhancedZoneCounter:
         polygon = [[0, 0], [1000, 0], [1000, 1000], [0, 1000]]
         zc = ZoneCounter(zone_id="large_zone", zone_polygon=polygon)
 
-        # 10,000 containment checks should finish in under 100ms with cached path
         t0 = time.perf_counter()
         for i in range(5000):
             zc.is_inside((500.0, 500.0))
@@ -110,14 +117,58 @@ class TestEnhancedZoneCounter:
         assert zc.current_count == 0
         assert 1 not in zc.track_states
 
+    def test_zone_counter_reentry_tracking(self):
+        polygon = [[0, 0], [100, 0], [100, 100], [0, 100]]
+        zc = ZoneCounter(zone_id="reentry_zone", zone_polygon=polygon)
+
+        t1_inside = DummyTrack(1, [10, 10, 30, 50])
+        zc.update([t1_inside], frame_number=1)
+        assert zc.entries == 1
+        assert zc.exits == 0
+        assert zc.current_count == 1
+
+        # Track moves outside zone to [150, 150]
+        t1_outside = DummyTrack(1, [150, 150, 170, 190])
+        zc.update([t1_outside], frame_number=2)
+        assert zc.entries == 1
+        assert zc.exits == 1
+        assert zc.current_count == 0
+
+        # Track moves back inside zone
+        zc.update([t1_inside], frame_number=10)
+        assert zc.entries == 2
+        assert zc.exits == 1
+        assert zc.current_count == 1
+
+    def test_zone_counter_invalid_nan_coordinates(self):
+        polygon = [[0, 0], [100, 0], [100, 100], [0, 100]]
+        zc = ZoneCounter(zone_id="nan_test", zone_polygon=polygon)
+
+        # Track with NaN coordinates should not crash
+        t_nan = DummyTrack(1, [float('nan'), 10, 30, float('nan')])
+        zc.update([t_nan], frame_number=1)
+        assert zc.current_count == 0
+        assert zc.is_inside((float('nan'), 50.0)) is False
+
+    def test_zone_counter_reset(self):
+        polygon = [[0, 0], [100, 0], [100, 100], [0, 100]]
+        zc = ZoneCounter(zone_id="reset_zone", zone_polygon=polygon)
+        t = DummyTrack(1, [10, 10, 30, 50])
+        zc.update([t], frame_number=1)
+        assert zc.current_count == 1
+
+        zc.reset()
+        assert zc.current_count == 0
+        assert zc.entries == 0
+        assert zc.exits == 0
+        assert len(zc.unique_tracks) == 0
+        assert len(zc.track_states) == 0
+
 
 class TestLineCrossCounter:
     """Tests for virtual gate line crossing, direction resolution, anti-flicker debouncing, and rate calculation."""
 
     def test_line_cross_inflow_and_outflow(self):
-        # Horizontal line from (0, 100) to (200, 100)
-        # Inflow: moving from y < 100 to y > 100
-        # Outflow: moving from y > 100 to y < 100
         line = [[0, 100], [200, 100]]
         lc = LineCrossCounter("gate_north", line, cooldown_frames=20)
 
@@ -127,7 +178,7 @@ class TestLineCrossCounter:
         assert res1["total_inflow"] == 0
         assert res1["total_outflow"] == 0
 
-        # Frame 2: Person moves across line to (100, 120) [Side 2] -> INFLOW!
+        # Frame 2: Person moves across line to (100, 120) [Side 2] -> INFLOW
         t1_next = DummyTrack(1, [90, 100, 110, 120])
         res2 = lc.update([t1_next], frame_number=2, timestamp=0.066)
         assert res2["total_inflow"] == 1
@@ -135,7 +186,6 @@ class TestLineCrossCounter:
         assert 1 in res2["inflow_events"]
 
     def test_line_cross_anti_flicker_debouncing(self):
-        # Line from (0, 100) to (200, 100), cooldown = 25 frames
         line = [[0, 100], [200, 100]]
         lc = LineCrossCounter("gate_a", line, cooldown_frames=25)
 
@@ -145,29 +195,37 @@ class TestLineCrossCounter:
         r2 = lc.update([DummyTrack(1, [90, 85, 110, 105])], frame_number=2, timestamp=0.066)
         assert r2["total_inflow"] == 1
 
-        # Frame 3: Sensor noise / jitter pushes person back to (100, 95) within cooldown!
-        # Should be debounced and NOT increment outflow or duplicate entry!
+        # Frame 3: Sensor noise / jitter pushes person back to (100, 95) within cooldown
         r3 = lc.update([DummyTrack(1, [90, 75, 110, 95])], frame_number=3, timestamp=0.10)
         assert r3["total_outflow"] == 0
         assert len(r3["outflow_events"]) == 0
 
-        # Frame 4: Person jitters forward to (100, 105) again within cooldown!
-        # Should be debounced and NOT increment inflow!
+        # Frame 4: Person jitters forward to (100, 105) again within cooldown
         r4 = lc.update([DummyTrack(1, [90, 85, 110, 105])], frame_number=4, timestamp=0.133)
         assert r4["total_inflow"] == 1
         assert len(r4["inflow_events"]) == 0
 
-        # Frame 30: 28 frames later (> cooldown of 25), person intentionally crosses back to (100, 95)
+        # Frame 30: 28 frames later (> cooldown of 25), person intentionally crosses back
         r30 = lc.update([DummyTrack(1, [90, 75, 110, 95])], frame_number=30, timestamp=1.0)
         assert r30["total_outflow"] == 1
         assert 1 in r30["outflow_events"]
 
+    def test_line_cross_same_frame_duplicate_protection(self):
+        line = [[0, 100], [200, 100]]
+        lc = LineCrossCounter("gate_dup", line)
+
+        # Two tracks with the same ID in the same frame
+        t_dup1 = DummyTrack(1, [90, 75, 110, 95])
+        t_dup2 = DummyTrack(1, [90, 105, 110, 125])
+        res = lc.update([t_dup1, t_dup2], frame_number=1, timestamp=0.033)
+        # Because frame_gap == 0, same-frame duplicates do not trigger bogus crossings
+        assert res["total_inflow"] == 0
+        assert res["total_outflow"] == 0
+
     def test_line_cross_parallel_movement_no_crossing(self):
-        # Line from (0, 100) to (200, 100)
         line = [[0, 100], [200, 100]]
         lc = LineCrossCounter("gate_a", line)
 
-        # Track moves horizontally from (50, 50) to (150, 50) without crossing y=100
         lc.update([DummyTrack(1, [40, 30, 60, 50])], frame_number=1, timestamp=0.033)
         r2 = lc.update([DummyTrack(1, [140, 30, 160, 50])], frame_number=2, timestamp=0.066)
         assert r2["total_inflow"] == 0
@@ -177,13 +235,11 @@ class TestLineCrossCounter:
         line = [[0, 50], [100, 50]]
         lc = LineCrossCounter("gate_b", line, flow_window_seconds=60.0, cooldown_frames=5)
 
-        # Simulate 6 people crossing inflow across 10 seconds
         for i in range(6):
             tid = i + 10
             lc.update([DummyTrack(tid, [40, 20, 60, 40])], frame_number=i * 5 + 1, timestamp=float(i))
             lc.update([DummyTrack(tid, [40, 55, 60, 75])], frame_number=i * 5 + 2, timestamp=float(i) + 0.1)
 
-        # 6 entries in 60s window = 6.0 persons/minute
         assert lc.total_inflow == 6
         assert lc.get_inflow_rate_ppm() == 6.0
         assert lc.get_net_flow_rate_ppm() == 6.0
@@ -198,7 +254,6 @@ class TestScenePeopleCounter:
         counter.register_zone("central_plaza", [[200, 0], [400, 0], [400, 200], [200, 200]], capacity=100, area_m2=200.0)
         counter.register_line("north_gate", [[0, 100], [100, 100]])
 
-        # Create tracks
         t1 = DummyTrack(1, [20, 20, 40, 60], is_validated=True)    # in north_ingress
         t2 = DummyTrack(2, [220, 20, 240, 60], is_validated=True)  # in central_plaza
         t3 = DummyTrack(3, [250, 20, 270, 60], is_validated=False) # tentative in central_plaza
@@ -219,13 +274,18 @@ class TestScenePeopleCounter:
         assert report.rejected_count == 2
         assert report.reid_matches == 1
 
-        # Check zone breakdown
         assert report.zone_counts["north_ingress"] == 1
         assert report.zone_counts["central_plaza"] == 2
         assert report.zone_densities["north_ingress"] == round(1 / 50.0, 3)
         assert report.zone_densities["central_plaza"] == round(2 / 200.0, 3)
         assert report.zone_status["north_ingress"] == "safe"
         assert report.zone_status["central_plaza"] == "safe"
+
+        # Check getter helpers
+        assert counter.get_active_count() == 4
+        assert counter.get_validated_count() == 3
+        assert counter.get_tentative_count() == 1
+        assert counter.get_unique_count() == 4
 
     def test_scene_people_counter_from_zone_manager(self):
         class MockZoneDef:
@@ -285,6 +345,13 @@ class TestScenePeopleCounter:
         assert report.net_flow == 0
         assert report.inflow_rate_ppm == 0.0
 
+    def test_scene_people_counter_none_tracks(self):
+        counter = ScenePeopleCounter()
+        report = counter.update(None, frame_number=1, timestamp=0.033)
+
+        assert report.total_active_count == 0
+        assert report.total_validated_count == 0
+
     def test_scene_people_counter_reset(self):
         counter = ScenePeopleCounter()
         counter.register_zone("z1", [[0, 0], [100, 0], [100, 100], [0, 100]])
@@ -294,6 +361,7 @@ class TestScenePeopleCounter:
         assert counter.get_total_count() == 1
         counter.reset()
         assert counter.get_total_count() == 0
+        assert counter.get_unique_count() == 0
         assert counter.latest_report is None
 
 
@@ -320,4 +388,3 @@ class TestPeopleCounterBackwardCompatibility:
         assert res.entries == 1
         assert pc.get_current_count() == 1
         assert pc.get_unique_tracks() == 1
-

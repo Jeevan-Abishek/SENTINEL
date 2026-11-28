@@ -280,6 +280,27 @@ class CrowdAnalyticsEngine:
         else:
             scene_risk_level = "safe"
 
+        # Synchronize people counter across calibrated zones and scene
+        if zones:
+            for zid, zdef in zones.items():
+                if zid not in self.people_counter.zone_counters:
+                    if isinstance(zdef, dict):
+                        poly = zdef.get("image_polygon")
+                        cap = zdef.get("max_capacity") or zdef.get("capacity", 100)
+                        area = zdef.get("area_sqm") or zdef.get("area_m2")
+                    else:
+                        poly = getattr(zdef, "image_polygon", None)
+                        cap = getattr(zdef, "max_capacity", getattr(zdef, "capacity", 100))
+                        area = getattr(zdef, "area_sqm", getattr(zdef, "area_m2", None))
+                    self.people_counter.register_zone(zid, poly, capacity=cap, area_m2=area)
+
+        self.people_counter.update(
+            tracks,
+            frame_number=frame_number,
+            timestamp=timestamp,
+            frame_rate=frame_rate,
+        )
+
         return SceneAnalyticsSummary(
             timestamp=timestamp,
             frame_number=frame_number,
@@ -292,6 +313,20 @@ class CrowdAnalyticsEngine:
             scene_risk_level=scene_risk_level,
             highest_risk_zone=highest_zone,
         )
+
+    def reset(self):
+        """Reset internal history and sub-analyzers for clean video restart / source switch."""
+        self.people_counter.reset()
+        if hasattr(self.density_estimator, "reset"):
+            self.density_estimator.reset()
+        if hasattr(self.occupancy_monitor, "reset"):
+            self.occupancy_monitor.reset()
+        if hasattr(self.movement_analyzer, "reset"):
+            self.movement_analyzer.reset()
+        if hasattr(self.flow_analyzer, "reset"):
+            self.flow_analyzer.reset()
+        if hasattr(self.bottleneck_detector, "reset"):
+            self.bottleneck_detector.reset()
 
     @staticmethod
     def to_risk_factors(

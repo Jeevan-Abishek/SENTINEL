@@ -26,6 +26,38 @@ from app.analytics.models import (
 )
 
 
+def _extract_val(obj: Any, *keys: str, default: Any = None) -> Any:
+    """Extract first non-None value from object attribute or dict key."""
+    if obj is None:
+        return default
+    for k in keys:
+        if isinstance(obj, dict):
+            if k in obj and obj[k] is not None:
+                return obj[k]
+        elif hasattr(obj, k):
+            v = getattr(obj, k)
+            if v is not None:
+                return v
+    return default
+
+
+def _safe_float(val: Any, default: float = 0.0, min_val: Optional[float] = None, max_val: Optional[float] = None) -> float:
+    """Safely convert value to finite float with optional bounds clamping."""
+    if val is None:
+        res = default
+    else:
+        try:
+            f = float(val)
+            res = f if np.isfinite(f) else default
+        except (ValueError, TypeError):
+            res = default
+    if min_val is not None:
+        res = max(min_val, res)
+    if max_val is not None:
+        res = min(max_val, res)
+    return float(res)
+
+
 class RiskEngine:
     """
     High-Performance Explainable Risk Assessment Engine.
@@ -67,14 +99,23 @@ class RiskEngine:
 
         # 1. Density Component (0 - 100)
         if density_result is not None:
-            max_dens = getattr(density_result, "max_density", getattr(density_result, "max_density_p_sqm", 0.0))
+            max_dens = _safe_float(
+                _extract_val(density_result, "max_density", "max_density_p_sqm", "density", "density_p_sqm", "avg_density"),
+                default=0.0,
+                min_val=0.0,
+            )
             # Quadratic scaling for high density crowd compression
-            base_dens_score = min(100.0, (float(max_dens) ** 1.5) * 8.0)
-            if hasattr(density_result, "risk_score") and getattr(density_result, "risk_score", 0.0) > 0:
-                density_score = max(base_dens_score, float(density_result.risk_score))
+            base_dens_score = min(100.0, (max_dens ** 1.5) * 8.0)
+            raw_dens_risk = _extract_val(density_result, "risk_score", "normalized_score")
+            if raw_dens_risk is not None:
+                r_score = _safe_float(raw_dens_risk, default=0.0, min_val=0.0, max_val=100.0)
+                if 0.0 < r_score <= 1.0 and raw_dens_risk == _extract_val(density_result, "normalized_score"):
+                    r_score = r_score * 100.0
+                density_score = max(base_dens_score, r_score) if r_score > 0 else base_dens_score
             else:
                 density_score = base_dens_score
 
+            density_score = _safe_float(density_score, default=0.0, min_val=0.0, max_val=100.0)
             w_dens = weights["density"]
             dens_contrib = round(w_dens * density_score, 2)
             contributions["density"] = dens_contrib
@@ -93,13 +134,22 @@ class RiskEngine:
 
         # 2. Occupancy Component (0 - 100)
         if occupancy_result is not None:
-            occ_ratio = getattr(occupancy_result, "occupancy_ratio", 0.0)
-            base_occ_score = min(100.0, float(occ_ratio) * 100.0)
-            if hasattr(occupancy_result, "risk_score") and getattr(occupancy_result, "risk_score", 0.0) > 0:
-                occ_score = max(base_occ_score, float(occupancy_result.risk_score))
+            occ_ratio = _safe_float(
+                _extract_val(occupancy_result, "occupancy_ratio", "ratio"),
+                default=0.0,
+                min_val=0.0,
+            )
+            base_occ_score = min(100.0, occ_ratio * 100.0)
+            raw_occ_risk = _extract_val(occupancy_result, "risk_score", "normalized_score")
+            if raw_occ_risk is not None:
+                r_score = _safe_float(raw_occ_risk, default=0.0, min_val=0.0, max_val=100.0)
+                if 0.0 < r_score <= 1.0 and raw_occ_risk == _extract_val(occupancy_result, "normalized_score"):
+                    r_score = r_score * 100.0
+                occ_score = max(base_occ_score, r_score) if r_score > 0 else base_occ_score
             else:
                 occ_score = base_occ_score
 
+            occ_score = _safe_float(occ_score, default=0.0, min_val=0.0, max_val=100.0)
             w_occ = weights["occupancy"]
             occ_contrib = round(w_occ * occ_score, 2)
             contributions["occupancy"] = occ_contrib
@@ -118,17 +168,26 @@ class RiskEngine:
 
         # 3. Movement & Heading Field Component (0 - 100)
         if movement_result is not None:
-            avg_spd = getattr(movement_result, "avg_speed", getattr(movement_result, "avg_speed_mps", 0.0))
-            if avg_spd > 0:
-                base_mov_score = min(100.0, 100.0 / (float(avg_spd) + 0.5))
+            avg_spd = _safe_float(
+                _extract_val(movement_result, "avg_speed", "avg_speed_mps", "speed"),
+                default=0.0,
+                min_val=0.0,
+            )
+            if avg_spd > 0.0:
+                base_mov_score = min(100.0, 100.0 / max(0.05, avg_spd + 0.5))
             else:
                 base_mov_score = 100.0
 
-            if hasattr(movement_result, "risk_score") and getattr(movement_result, "risk_score", 0.0) > 0:
-                mov_score = max(base_mov_score, float(movement_result.risk_score))
+            raw_mov_risk = _extract_val(movement_result, "risk_score", "normalized_score")
+            if raw_mov_risk is not None:
+                r_score = _safe_float(raw_mov_risk, default=0.0, min_val=0.0, max_val=100.0)
+                if 0.0 < r_score <= 1.0 and raw_mov_risk == _extract_val(movement_result, "normalized_score"):
+                    r_score = r_score * 100.0
+                mov_score = max(base_mov_score, r_score) if r_score > 0 else base_mov_score
             else:
                 mov_score = base_mov_score
 
+            mov_score = _safe_float(mov_score, default=0.0, min_val=0.0, max_val=100.0)
             w_mov = weights["movement"]
             mov_contrib = round(w_mov * mov_score, 2)
             contributions["movement"] = mov_contrib
@@ -147,13 +206,22 @@ class RiskEngine:
 
         # 4. Flow & Net Accumulation Component (0 - 100)
         if flow_result is not None:
-            fl_rate = getattr(flow_result, "flow_rate", 0.0)
-            base_flow_score = min(100.0, float(fl_rate) * 5.0)
-            if hasattr(flow_result, "risk_score") and getattr(flow_result, "risk_score", 0.0) > 0:
-                flow_score = max(base_flow_score, float(flow_result.risk_score))
+            fl_rate = _safe_float(
+                _extract_val(flow_result, "flow_rate", "inflow_rate", "inflow_rate_ppm"),
+                default=0.0,
+                min_val=0.0,
+            )
+            base_flow_score = min(100.0, fl_rate * 5.0)
+            raw_flow_risk = _extract_val(flow_result, "risk_score", "normalized_score")
+            if raw_flow_risk is not None:
+                r_score = _safe_float(raw_flow_risk, default=0.0, min_val=0.0, max_val=100.0)
+                if 0.0 < r_score <= 1.0 and raw_flow_risk == _extract_val(flow_result, "normalized_score"):
+                    r_score = r_score * 100.0
+                flow_score = max(base_flow_score, r_score) if r_score > 0 else base_flow_score
             else:
                 flow_score = base_flow_score
 
+            flow_score = _safe_float(flow_score, default=0.0, min_val=0.0, max_val=100.0)
             w_fl = weights["flow"]
             flow_contrib = round(w_fl * flow_score, 2)
             contributions["flow"] = flow_contrib
@@ -172,13 +240,23 @@ class RiskEngine:
 
         # 5. Bottleneck & Choke Point Component (0 - 100)
         if bottleneck_result is not None:
-            bn_score_raw = getattr(bottleneck_result, "bottleneck_score", 0.0)
-            base_bn_score = min(100.0, float(bn_score_raw) * 100.0)
-            if hasattr(bottleneck_result, "risk_score") and getattr(bottleneck_result, "risk_score", 0.0) > 0:
-                bn_score = max(base_bn_score, float(bottleneck_result.risk_score))
+            bn_score_raw = _safe_float(
+                _extract_val(bottleneck_result, "bottleneck_score", "score"),
+                default=0.0,
+                min_val=0.0,
+                max_val=1.0,
+            )
+            base_bn_score = min(100.0, bn_score_raw * 100.0)
+            raw_bn_risk = _extract_val(bottleneck_result, "risk_score", "normalized_score")
+            if raw_bn_risk is not None:
+                r_score = _safe_float(raw_bn_risk, default=0.0, min_val=0.0, max_val=100.0)
+                if 0.0 < r_score <= 1.0 and raw_bn_risk == _extract_val(bottleneck_result, "normalized_score"):
+                    r_score = r_score * 100.0
+                bn_score = max(base_bn_score, r_score) if r_score > 0 else base_bn_score
             else:
                 bn_score = base_bn_score
 
+            bn_score = _safe_float(bn_score, default=0.0, min_val=0.0, max_val=100.0)
             w_bn = weights["bottleneck"]
             bn_contrib = round(w_bn * bn_score, 2)
             contributions["bottleneck"] = bn_contrib
@@ -195,29 +273,37 @@ class RiskEngine:
                 )
             )
 
-            # Check lead time
-            bn_lead = getattr(bottleneck_result, "lead_time_min", getattr(bottleneck_result, "early_warning_lead_min", None))
-            if bn_lead is not None and bn_lead <= self.config.early_warning_lead_minutes:
-                lead_time_min = bn_lead
-                is_early_warning = True
+            bn_lead_raw = _extract_val(bottleneck_result, "lead_time_min", "early_warning_lead_min")
+            if bn_lead_raw is not None:
+                bn_lead = _safe_float(bn_lead_raw, default=4.2, min_val=0.0)
+                if bn_lead <= self.config.early_warning_lead_minutes:
+                    lead_time_min = bn_lead
+                    is_early_warning = True
 
         # 6. Predictive 0-5 Minute Forward Horizon Factor
-        proj_dens = getattr(density_result, "projected_density_5min", getattr(density_result, "projected_density_5m", None)) if density_result else None
-        dens_lead = getattr(density_result, "lead_time_to_critical_min", getattr(density_result, "lead_time_min", None)) if density_result else None
-        if dens_lead is not None and (lead_time_min is None or dens_lead < lead_time_min):
-            lead_time_min = dens_lead
+        raw_proj_dens = _extract_val(density_result, "projected_density_5min", "projected_density_5m")
+        proj_dens = _safe_float(raw_proj_dens, default=0.0, min_val=0.0) if raw_proj_dens is not None else None
+        dens_lead_raw = _extract_val(density_result, "lead_time_to_critical_min", "lead_time_min")
+        if dens_lead_raw is not None:
+            dens_lead = _safe_float(dens_lead_raw, default=4.2, min_val=0.0)
+            if lead_time_min is None or dens_lead < lead_time_min:
+                lead_time_min = dens_lead
 
-        if getattr(self.config, "enable_predictive", True) and proj_dens is not None and proj_dens > 0:
-            pred_score = min(100.0, (float(proj_dens) ** 1.5) * 8.0)
+        if getattr(self.config, "enable_predictive", True) and proj_dens is not None and proj_dens > 0.0:
+            pred_score = min(100.0, (proj_dens ** 1.5) * 8.0)
 
             # Compound dynamics: deceleration + counter-flow + accumulation
-            if movement_result and getattr(movement_result, "speed_trend", "") == "slowing":
+            spd_trend = str(_extract_val(movement_result, "speed_trend", default="")).lower()
+            if spd_trend == "slowing":
                 pred_score = min(100.0, pred_score * 1.25)
-            if movement_result and getattr(movement_result, "counter_flow_index", 0.0) > 0.20:
-                pred_score = min(100.0, pred_score + float(movement_result.counter_flow_index) * 15.0)
-            if flow_result and getattr(flow_result, "net_accumulation_rate_ppm", 0.0) > 12.0:
+            cf_idx = _safe_float(_extract_val(movement_result, "counter_flow_index"), default=0.0, min_val=0.0)
+            if cf_idx > 0.20:
+                pred_score = min(100.0, pred_score + cf_idx * 15.0)
+            net_acc = _safe_float(_extract_val(flow_result, "net_accumulation_rate_ppm", "net_accumulation_ppm"), default=0.0)
+            if net_acc > 12.0:
                 pred_score = min(100.0, pred_score + 10.0)
 
+            pred_score = _safe_float(pred_score, default=0.0, min_val=0.0, max_val=100.0)
             pred_weight = self.config.predictive_weight
             pred_contrib = round(pred_weight * pred_score, 2)
             contributions["predictive_5min"] = pred_contrib
@@ -241,25 +327,32 @@ class RiskEngine:
         # so the risk score remains properly calibrated to 0-100 even with partial inputs.
         if factors:
             core_factors = [f for f in factors if f.name != "predictive_5min"]
-            total_active_core_weight = sum(f.weight for f in core_factors)
-            if 0.0 < total_active_core_weight < 0.99 or total_active_core_weight > 1.01:
-                scale_factor = 1.0 / total_active_core_weight
-                for f in core_factors:
-                    f.weight = round(f.weight * scale_factor, 4)
-                    f.contribution = round(f.weight * f.score, 2)
+            if core_factors:
+                total_active_core_weight = sum(f.weight for f in core_factors)
+                if total_active_core_weight > 1e-6 and (total_active_core_weight < 0.99 or total_active_core_weight > 1.01):
+                    scale_factor = 1.0 / total_active_core_weight
+                    for f in core_factors:
+                        f.weight = round(f.weight * scale_factor, 4)
+                        f.contribution = round(f.weight * f.score, 2)
+                        contributions[f.name] = f.contribution
+            else:
+                for f in factors:
+                    f.weight = 1.0
+                    f.contribution = round(f.score, 2)
                     contributions[f.name] = f.contribution
 
             raw_score = sum(f.weight * f.score for f in factors)
-            raw_score = min(100.0, max(0.0, raw_score))
+            raw_score = _safe_float(raw_score, default=0.0, min_val=0.0, max_val=100.0)
         else:
             raw_score = 0.0
 
         # Temporal Smoothing: S_t = alpha * S_{t-1} + (1 - alpha) * R_t
         alpha = max(0.0, min(0.9, float(self.config.temporal_smoothing)))
-        if zone_id in self.previous_scores:
+        if zone_id in self.previous_scores and np.isfinite(self.previous_scores[zone_id]):
             smoothed_score = (alpha * self.previous_scores[zone_id]) + ((1.0 - alpha) * raw_score)
         else:
             smoothed_score = raw_score
+        smoothed_score = _safe_float(smoothed_score, default=0.0, min_val=0.0, max_val=100.0)
 
         # Hysteresis Safety Tier Classification & Consecutive Confirmation
         prev_level = self.previous_levels.get(zone_id, RiskLevel.SAFE)
@@ -343,32 +436,36 @@ class RiskEngine:
 
     def assess_summary(self, summary: Union[ZoneAnalyticsSummary, SceneAnalyticsSummary, Any], zones: Optional[Dict[str, Any]] = None) -> RiskAssessment:
         """Convenience method directly evaluating a ZoneAnalyticsSummary or SceneAnalyticsSummary from Crowd Analytics Engine."""
-        zid = getattr(summary, "zone_id", "scene_overall")
+        zid = _extract_val(summary, "zone_id", default="scene_overall")
+        ts = _safe_float(_extract_val(summary, "timestamp"), default=0.0)
         return self.assess(
-            zone_id=zid,
-            timestamp=summary.timestamp,
-            density_result=summary.density,
-            occupancy_result=summary.occupancy,
-            movement_result=summary.movement,
-            flow_result=summary.flow,
-            bottleneck_result=summary.bottleneck,
+            zone_id=str(zid),
+            timestamp=ts,
+            density_result=_extract_val(summary, "density"),
+            occupancy_result=_extract_val(summary, "occupancy"),
+            movement_result=_extract_val(summary, "movement"),
+            flow_result=_extract_val(summary, "flow"),
+            bottleneck_result=_extract_val(summary, "bottleneck"),
         )
 
-    def assess_scene(self, scene_summary: SceneAnalyticsSummary, zones: Optional[Dict[str, Any]] = None) -> Dict[str, RiskAssessment]:
+    def assess_scene(self, scene_summary: Union[SceneAnalyticsSummary, Dict[str, Any], Any], zones: Optional[Dict[str, Any]] = None) -> Dict[str, RiskAssessment]:
         """Assess all calibrated zones in the scene plus global scene summary."""
         assessments: Dict[str, RiskAssessment] = {}
-        for zid, zsum in scene_summary.zones.items():
-            assessments[zid] = self.assess_summary(zsum, zones=zones)
+        zone_map = _extract_val(scene_summary, "zones", "zone_summaries", default={})
+        if isinstance(zone_map, dict):
+            for zid, zsum in zone_map.items():
+                assessments[str(zid)] = self.assess_summary(zsum, zones=zones)
 
         # Also create overall scene assessment
+        ts = _safe_float(_extract_val(scene_summary, "timestamp"), default=0.0)
         overall_assessment = self.assess(
             zone_id="scene_overall",
-            timestamp=scene_summary.timestamp,
-            density_result=scene_summary.density,
-            occupancy_result=scene_summary.occupancy,
-            movement_result=scene_summary.movement,
-            flow_result=scene_summary.flow,
-            bottleneck_result=scene_summary.bottleneck,
+            timestamp=ts,
+            density_result=_extract_val(scene_summary, "density"),
+            occupancy_result=_extract_val(scene_summary, "occupancy"),
+            movement_result=_extract_val(scene_summary, "movement"),
+            flow_result=_extract_val(scene_summary, "flow"),
+            bottleneck_result=_extract_val(scene_summary, "bottleneck"),
         )
         assessments["scene_overall"] = overall_assessment
         return assessments

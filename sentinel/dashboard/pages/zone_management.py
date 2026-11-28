@@ -1,3 +1,13 @@
+import sys
+from pathlib import Path
+
+# Ensure project and sentinel roots are always on sys.path
+_ws_root = Path(__file__).resolve().parent.parent.parent
+_st_root = _ws_root / "sentinel"
+for _p_dir in [str(_ws_root), str(_st_root)]:
+    if _p_dir not in sys.path:
+        sys.path.insert(0, _p_dir)
+
 """Area & Zone Calibration Management Page for SENTINEL Dashboard.
 
 Provides interactive ground surface area calibration (Direct, 2-Point Reference Distance Scale,
@@ -5,8 +15,15 @@ Drone Altitude AGL GSD, Homography), dynamic safety threshold tuning, and zero-l
 """
 
 from typing import Dict, Any, List, Optional, Tuple
+import re
+
+def clean_html(html_str: str) -> str:
+    if not html_str:
+        return ""
+    s = re.sub(r"<!--.*?-->", "", html_str, flags=re.DOTALL)
+    return "\n".join(line.strip() for line in s.splitlines() if line.strip())
+
 import json
-from pathlib import Path
 import streamlit as st
 import pandas as pd
 
@@ -43,12 +60,20 @@ try:
         get_state_presentation,
     )
 except ImportError:
-    from risk.rules import (
-        filter_items_by_state,
-        summarize_state_counts,
-        format_state_pill_html,
-        get_state_presentation,
-    )
+    try:
+        from sentinel.app.risk.rules import (
+            filter_items_by_state,
+            summarize_state_counts,
+            format_state_pill_html,
+            get_state_presentation,
+        )
+    except ImportError:
+        from risk.rules import (
+            filter_items_by_state,
+            summarize_state_counts,
+            format_state_pill_html,
+            get_state_presentation,
+        )
 
 
 DEFAULT_ZONES_KEY = "calibrated_zones"
@@ -106,7 +131,27 @@ def render_zone_management_page(render_header_bar_fn=None):
             z["risk_status"] = "SAFE"
 
     # 1. Header Bar
-    if render_header_bar_fn:
+    try:
+        from dashboard.components.widgets import render_page_hero
+    except ImportError:
+        try:
+            from sentinel.dashboard.components.widgets import render_page_hero
+        except ImportError:
+            render_page_hero = None
+
+    if render_page_hero:
+        st.markdown(
+            render_page_hero(
+                badge="Calibration Engine",
+                title="Area & Zone Calibration Management",
+                subtitle="Calibrate Ground Surface Areas (m²), Safety Capacities & Risk Thresholds per Zone",
+                status_text="SCALE CALIBRATED: 0.045m/px",
+                status_type="safe",
+                image_url="crowd_transit.jpg",
+            ),
+            unsafe_allow_html=True,
+        )
+    elif render_header_bar_fn:
         st.markdown(
             render_header_bar_fn(
                 title="📍 Area & Zone Calibration Management",
@@ -132,7 +177,7 @@ def render_zone_management_page(render_header_bar_fn=None):
             f"""
             <div class="kpi-card">
                 <div class="kpi-title">TOTAL CALIBRATED AREA</div>
-                <div class="kpi-value">{total_area_m2:.1f} <span style="font-size: 1.1rem; color: #4B6354;">m²</span></div>
+                <div class="kpi-value">{total_area_m2:.1f} <span style="font-size: 1.1rem; color: #475569;">m²</span></div>
                 <div class="kpi-footer">Across {len(active_zones)} Active Zones</div>
             </div>
             """,
@@ -143,7 +188,7 @@ def render_zone_management_page(render_header_bar_fn=None):
             f"""
             <div class="kpi-card">
                 <div class="kpi-title">MAX VENUE CAPACITY</div>
-                <div class="kpi-value">{total_capacity:,} <span style="font-size: 1.1rem; color: #4B6354;">people</span></div>
+                <div class="kpi-value">{total_capacity:,} <span style="font-size: 1.1rem; color: #94A3B8;">people</span></div>
                 <div class="kpi-footer">Current Occupancy: {total_headcount}</div>
             </div>
             """,
@@ -154,7 +199,7 @@ def render_zone_management_page(render_header_bar_fn=None):
             f"""
             <div class="kpi-card">
                 <div class="kpi-title">AVG CAPACITY DENSITY</div>
-                <div class="kpi-value">{avg_capacity_density:.2f} <span style="font-size: 1.1rem; color: #4B6354;">p/m²</span></div>
+                <div class="kpi-value">{avg_capacity_density:.2f} <span style="font-size: 1.1rem; color: #94A3B8;">p/m²</span></div>
                 <div class="kpi-footer">Standard Crowd Safety Limit: &lt; 2.50</div>
             </div>
             """,
@@ -183,7 +228,7 @@ def render_zone_management_page(render_header_bar_fn=None):
 
     with col_editor:
         st.markdown(
-            '<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.15rem;">⚙️ Zone Area & Threshold Calibration</h3>',
+            '<h3 style="margin: 0 0 10px 0; color: #0F172A; font-weight: 700; font-size: 1.15rem;">⚙️ Zone Area & Threshold Calibration</h3>',
             unsafe_allow_html=True,
         )
         with st.container(border=True):
@@ -233,7 +278,7 @@ def render_zone_management_page(render_header_bar_fn=None):
                 with sc2:
                     ref_m = st.number_input("Real-World Distance (m)", value=15.0, min_value=0.5, step=1.0, key="calib_ref_m")
 
-                scale_factor = ref_m / max(ref_px, 1.0)
+                scale_factor = ref_m / max(float(ref_px), 1e-6) if ref_px and ref_px > 0 else 0.0
                 st.caption(f"Calculated Scale Factor: **{scale_factor:.4f} m/pixel** (1 px² = {scale_factor**2:.6f} m²)")
 
                 # If user specifies pixel dimensions
@@ -289,7 +334,7 @@ def render_zone_management_page(render_header_bar_fn=None):
                 z_notes = st.text_input("Calibration Notes / Specific Instructions", value=curr_zone.get("notes", ""))
 
                 # Live Computed Safety Density Preview
-                density_at_cap = z_capacity / max(z_area, 1.0)
+                density_at_cap = z_capacity / max(float(z_area), 0.01) if z_area and z_area > 0 else 0.0
                 if density_at_cap >= z_crit_dens:
                     meter_color = "#C62828"
                     meter_label = "HIGH RISK DESIGN: Capacity exceeds critical density"
@@ -302,7 +347,7 @@ def render_zone_management_page(render_header_bar_fn=None):
 
                 st.markdown(
                     f"""
-                    <div style="background: #F3F7F4; border-left: 4px solid {meter_color}; padding: 8px 12px; border-radius: 4px; font-size: 0.85rem; margin-top: 6px;">
+                    <div style="background: rgba(255, 255, 255, 0.94); border-left: 4px solid {meter_color}; border: 1px solid #cbd5e1; padding: 10px 14px; border-radius: 6px; font-size: 0.85rem; margin-top: 8px; color: #0F172A; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);">
                         <b>Density at Full Capacity:</b> <span style="font-weight: 700; color: {meter_color};">{density_at_cap:.2f} p/m²</span> &nbsp;|&nbsp; {meter_label}
                     </div>
                     """,
@@ -335,8 +380,27 @@ def render_zone_management_page(render_header_bar_fn=None):
                             "notes": z_notes.strip(),
                             "is_calibrated": True,
                         })
+                        # Re-calculate real-time density and risk status if current_count is available
+                        cur_cnt = updated_dict.get("current_count", 0)
+                        updated_dict["density_p_sqm"] = round(cur_cnt / max(float(z_area), 0.01), 2)
+                        occ_ratio = cur_cnt / max(int(z_capacity), 1)
+                        if updated_dict["density_p_sqm"] >= float(z_crit_dens) or occ_ratio >= updated_dict.get("critical_occupancy_ratio", 0.85):
+                            updated_dict["risk_status"] = "CRITICAL"
+                            updated_dict["risk_level"] = "critical"
+                        elif updated_dict["density_p_sqm"] >= float(z_warn_dens) or occ_ratio >= updated_dict.get("warning_occupancy_ratio", 0.65):
+                            updated_dict["risk_status"] = "WARNING"
+                            updated_dict["risk_level"] = "warning"
+                        else:
+                            updated_dict["risk_status"] = "SAFE"
+                            updated_dict["risk_level"] = "safe"
+
+                        old_id = curr_zone.get("zone_id")
+                        if old_id and old_id != z_id.strip() and not is_new_zone:
+                            delete_zone_from_session(old_id)
+
                         save_zone_to_session(updated_dict)
                         st.success(f"✅ Zone '{z_name}' calibration successfully saved! Changes synced with Digital Map & Overview.")
+                        st.rerun()
 
             # Secondary Action Buttons
             btn_c1, btn_c2 = st.columns(2)
@@ -354,7 +418,7 @@ def render_zone_management_page(render_header_bar_fn=None):
 
     with col_table:
         st.markdown(
-            '<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.15rem;">📋 Active Calibrated Zones Inventory</h3>',
+            '<h3 style="margin: 0 0 10px 0; color: #0F172A; font-weight: 700; font-size: 1.15rem;">📋 Active Calibrated Zones Inventory</h3>',
             unsafe_allow_html=True,
         )
 
@@ -381,7 +445,7 @@ def render_zone_management_page(render_header_bar_fn=None):
                     warn_d = z.get("warning_density_p_sqm", 1.5)
                     crit_d = z.get("critical_density_p_sqm", 3.0)
                     z_type = str(z.get("zone_type", "zone")).upper()
-                    density_cap = cap / max(area, 1.0)
+                    density_cap = cap / max(float(area), 0.01) if area and area > 0 else 0.0
                     risk_status = str(z.get("risk_status", "SAFE")).upper()
                     meta = get_state_presentation(risk_status)
 
@@ -391,19 +455,19 @@ def render_zone_management_page(render_header_bar_fn=None):
                     if op_inc and str(getattr(op_inc, "status", "")) not in ["OPEN", "RESOLVED", "IncidentLifecycleStatus.OPEN", "IncidentLifecycleStatus.RESOLVED"]:
                         st_val = op_inc.status.value if hasattr(op_inc.status, "value") else str(op_inc.status)
                         team_val = op_inc.assigned_team or "Action In-Progress"
-                        op_extra_html = f"<div style='font-size:0.78rem; color:#0288D1; font-weight:600; margin-top:3px;'>🛡️ Operator Active: <b>{st_val}</b> ({team_val})</div>"
+                        op_extra_html = f"<div style='font-size:0.80rem; color:#0284C7; font-weight:600; margin-top:4px;'>🛡️ Operator Active: <b>{st_val}</b> ({team_val})</div>"
 
                     st.markdown(
                         f"""
-                        <div style="border-left: 4px solid {meta['color']}; border-radius: 6px; padding: 10px 14px; margin-bottom: 10px; background: #FFFFFF; border-top: 1px solid #E0E7E2; border-right: 1px solid #E0E7E2; border-bottom: 1px solid #E0E7E2;">
+                        <div style="border-left: 4px solid {meta['color']}; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; background: rgba(255, 255, 255, 0.94); border: 1px solid #cbd5e1; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                                <span style="font-weight: 700; color: #14281D; font-size: 0.95rem;">{z['name']}</span>
+                                <span style="font-weight: 700; color: #0F172A; font-size: 0.95rem;">{z['name']}</span>
                                 <div style="display: flex; gap: 6px; align-items: center;">
-                                    <span style="font-size: 0.72rem; background: #F0F4F1; color: #2E5A44; padding: 2px 6px; border-radius: 4px; font-weight: 600;">{z_type}</span>
+                                    <span style="font-size: 0.72rem; background: rgba(5, 150, 105, 0.12); color: #047857; padding: 2px 7px; border-radius: 4px; font-weight: 600; border: 1px solid rgba(5, 150, 105, 0.25);">{z_type}</span>
                                     <span class="status-pill {meta['pill_class']}">{meta['icon']} {risk_status}</span>
                                 </div>
                             </div>
-                            <div style="font-size: 0.83rem; color: #3D5A45; line-height: 1.5;">
+                            <div style="font-size: 0.85rem; color: #334155; line-height: 1.6;">
                                 • <b>Area:</b> {area:.1f} m² &nbsp;|&nbsp; <b>Max Capacity:</b> {cap} people<br>
                                 • <b>Safety Thresholds:</b> Warn &ge; {warn_d:.1f} p/m² &nbsp;|&nbsp; Crit &ge; {crit_d:.1f} p/m²<br>
                                 • <b>Design Capacity Density:</b> {density_cap:.2f} p/m² &nbsp;|&nbsp; <b>Weight:</b> {z.get('risk_weight', 1.0)}x
@@ -420,7 +484,7 @@ def render_zone_management_page(render_header_bar_fn=None):
 
         # JSON Export / Persistence Card
         st.markdown(
-            '<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.15rem;">💾 Calibration Persistence & Export</h3>',
+            '<h3 style="margin: 0 0 10px 0; color: #0F172A; font-weight: 700; font-size: 1.15rem;">💾 Calibration Persistence & Export</h3>',
             unsafe_allow_html=True,
         )
         with st.container(border=True):
@@ -438,3 +502,18 @@ def render_zone_management_page(render_header_bar_fn=None):
                 width="stretch",
             )
 
+if __name__ == "__main__":
+    try:
+        st.set_page_config(
+            page_title="SENTINEL - Crowd Safety Command Center",
+            page_icon="🌿",
+            layout="wide",
+        )
+    except Exception:
+        pass
+    try:
+        from dashboard.components.theme import get_theme_css
+        st.markdown(get_theme_css(st.session_state.get("backdrop_photo_shade", 0.10)), unsafe_allow_html=True)
+    except Exception:
+        pass
+    render_zone_management_page()

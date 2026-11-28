@@ -250,3 +250,72 @@ class TestPreprocessingPerformanceAndZeroLeak:
         median_ms = float(np.median(latencies))
         assert median_ms < 15.0  # Fast CPU vectorized preprocessing (< 15ms)
         assert processed.processing_time_ms > 0
+
+
+class TestPointMappingAndROI:
+    """Tests for point/keypoint coordinate mapping and ROI operations."""
+
+    def test_point_denormalization_and_roundtrip(self):
+        preprocessor = FramePreprocessor(target_width=640, target_height=640, keep_aspect_ratio=True)
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        processed = preprocessor.preprocess(frame)
+
+        original_pts = np.array([[500.0, 600.0], [960.0, 540.0], [100.0, 200.0]], dtype=np.float32)
+        proc_pts = FramePreprocessor.normalize_points_to_processed(original_pts, processed)
+        restored = FramePreprocessor.denormalize_points(proc_pts, processed)
+
+        max_err = float(np.max(np.abs(restored - original_pts)))
+        assert max_err < 0.001
+
+    def test_apply_roi_mask(self):
+        img = np.ones((50, 50, 3), dtype=np.uint8) * 150
+        poly = [(10, 10), (40, 10), (40, 40), (10, 40)]
+        masked = FramePreprocessor.apply_roi_mask(img, poly, fill_color=(0, 0, 0))
+        assert np.all(masked[25, 25] == 150)
+        assert np.all(masked[0, 0] == 0)
+
+    def test_crop_roi(self):
+        img = np.arange(10000, dtype=np.uint8).reshape((100, 100))
+        crop = FramePreprocessor.crop_roi(img, (10, 10, 30, 40))
+        assert crop is not None
+        assert crop.shape == (30, 20)
+        assert FramePreprocessor.crop_roi(img, (50, 50, 50, 50)) is None
+
+
+class TestNonStandardChannelFormats:
+    """Tests for non-standard input frame formats and robustness."""
+
+    def test_2d_grayscale_preprocess(self):
+        preprocessor = FramePreprocessor(target_width=640, target_height=640)
+        gray = np.zeros((480, 640), dtype=np.uint8)
+        processed = preprocessor.preprocess(gray)
+        assert processed.processed.shape == (1, 3, 640, 640)
+        assert processed.processed_image.shape == (640, 640, 3)
+
+    def test_1channel_3d_preprocess(self):
+        preprocessor = FramePreprocessor(target_width=640, target_height=640)
+        img_1c = np.zeros((480, 640, 1), dtype=np.uint8)
+        processed = preprocessor.preprocess(img_1c)
+        assert processed.processed.shape == (1, 3, 640, 640)
+
+    def test_4channel_bgra_preprocess(self):
+        preprocessor = FramePreprocessor(target_width=640, target_height=640)
+        bgra = np.zeros((480, 640, 4), dtype=np.uint8)
+        processed = preprocessor.preprocess(bgra)
+        assert processed.processed.shape == (1, 3, 640, 640)
+
+    def test_float32_preprocess(self):
+        preprocessor = FramePreprocessor(target_width=640, target_height=640)
+        flt = np.random.rand(480, 640, 3).astype(np.float32)
+        processed = preprocessor.preprocess(flt)
+        assert processed.processed.shape == (1, 3, 640, 640)
+
+    def test_quality_checker_all_channels(self):
+        checker = FrameQualityChecker()
+        res_gray = checker.check_quality(np.random.randint(50, 200, (60, 60), dtype=np.uint8))
+        assert res_gray["passed"] is True
+        res_1c = checker.check_quality(np.random.randint(50, 200, (60, 60, 1), dtype=np.uint8))
+        assert res_1c["passed"] is True
+        res_4c = checker.check_quality(np.random.randint(50, 200, (60, 60, 4), dtype=np.uint8))
+        assert res_4c["passed"] is True
+

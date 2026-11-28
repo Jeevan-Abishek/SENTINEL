@@ -30,6 +30,36 @@ RISK_BG_COLORS = {
 }
 
 
+
+def normalize_coordinate(pt: Any, center_lat: float = 12.9716, center_lon: float = 77.5946) -> Optional[Tuple[float, float]]:
+    """Safely validate and normalize (lat, lon) coordinates, detecting inverted (lon, lat) inputs and NaN/None."""
+    if pt is None:
+        return None
+    try:
+        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+            p0 = float(pt[0])
+            p1 = float(pt[1])
+        else:
+            return None
+    except (ValueError, TypeError):
+        return None
+
+    if math.isnan(p0) or math.isnan(p1) or math.isinf(p0) or math.isinf(p1):
+        return None
+
+    # Detect inverted (lon, lat) vs (lat, lon) using proximity to venue center anchor
+    dist_normal = abs(p0 - center_lat) + abs(p1 - center_lon)
+    dist_swapped = abs(p1 - center_lat) + abs(p0 - center_lon)
+
+    if dist_swapped < dist_normal and (abs(p1) <= 90.0 and abs(p0) <= 180.0):
+        return (p1, p0)
+    if abs(p0) <= 90.0 and abs(p1) <= 180.0:
+        return (p0, p1)
+    if abs(p1) <= 90.0 and abs(p0) <= 180.0:
+        return (p1, p0)
+    return (p0, p1)
+
+
 class MapRenderer:
     """Unified map renderer supporting Folium interactive layers and fast Plotly vector graphics."""
 
@@ -119,7 +149,7 @@ class MapRenderer:
             d_lon = drone_lon if drone_lon is not None else self.center_lon
             self.add_drone_to_folium(m, d_lat, d_lon, drone_alt_m, drone_heading_deg)
 
-            return m._repr_html_()
+            return m.get_root().render()
 
         except Exception as e:
             logger.warning(f"Folium map generation failed ({e}). Returning offline vector fallback.")
@@ -148,15 +178,13 @@ class MapRenderer:
                 zone_type = str(getattr(zone, "zone_type", "zone")).upper()
 
             if gps_poly and len(gps_poly) >= 3:
-                # Support both (lat, lon) and (lon, lat) inputs
                 locations = []
                 for pt in gps_poly:
-                    # In GPS, lat is typically -90 to 90, lon is -180 to 180
-                    p0, p1 = float(pt[0]), float(pt[1])
-                    if abs(p0) <= 90.0 and abs(p1) <= 180.0:
-                        locations.append((p0, p1))
-                    else:
-                        locations.append((p1, p0))
+                    norm_pt = normalize_coordinate(pt, self.center_lat, self.center_lon)
+                    if norm_pt is not None:
+                        locations.append(norm_pt)
+                if len(locations) < 3:
+                    continue
 
                 stroke_color = RISK_COLORS_HEX.get(risk, RISK_COLORS_HEX["default"])
                 fill_color = stroke_color
@@ -197,6 +225,11 @@ class MapRenderer:
         drone_alt_m: float = 32.4,
         heading_deg: float = 45.0,
     ) -> folium.Map:
+        norm_d = normalize_coordinate((drone_lat, drone_lon), self.center_lat, self.center_lon)
+        if norm_d is not None:
+            drone_lat, drone_lon = norm_d
+        else:
+            drone_lat, drone_lon = self.center_lat, self.center_lon
         """Add drone position marker and FOV orientation heading."""
         popup_text = f"""
         <div style="font-family: system-ui, sans-serif; font-size: 13px; line-height: 1.4; color: #14281D;">
@@ -283,8 +316,11 @@ class MapRenderer:
         """
         fig = go.Figure()
 
-        d_lat = drone_lat if drone_lat is not None else self.center_lat
-        d_lon = drone_lon if drone_lon is not None else self.center_lon
+        d_norm = normalize_coordinate((drone_lat, drone_lon), self.center_lat, self.center_lon)
+        if d_norm is not None:
+            d_lat, d_lon = d_norm
+        else:
+            d_lat, d_lon = self.center_lat, self.center_lon
 
         # 1. Venue Perimeter (Circular Approximation)
         # 1 degree of lat ~ 111,139 m
@@ -340,8 +376,15 @@ class MapRenderer:
                     area_m2 = getattr(zone, "area_sqm", 0.0)
 
                 if gps_poly and len(gps_poly) >= 3:
-                    z_lats = [float(p[0]) for p in gps_poly] + [float(gps_poly[0][0])]
-                    z_lons = [float(p[1]) for p in gps_poly] + [float(gps_poly[0][1])]
+                    valid_pts = []
+                    for p in gps_poly:
+                        norm_p = normalize_coordinate(p, self.center_lat, self.center_lon)
+                        if norm_p is not None:
+                            valid_pts.append(norm_p)
+                    if len(valid_pts) < 3:
+                        continue
+                    z_lats = [pt[0] for pt in valid_pts] + [valid_pts[0][0]]
+                    z_lons = [pt[1] for pt in valid_pts] + [valid_pts[0][1]]
 
                     stroke_c = RISK_COLORS_HEX.get(risk, RISK_COLORS_HEX["default"])
                     bg_c = RISK_BG_COLORS.get(risk, RISK_BG_COLORS["default"])

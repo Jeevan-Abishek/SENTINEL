@@ -5,6 +5,7 @@ status classifications (safe, warning, critical), and normalized risk scores.
 """
 
 from typing import Optional, Literal
+import numpy as np
 from loguru import logger
 
 from app.analytics.models import (
@@ -18,14 +19,16 @@ def calculate_occupancy_ratio(count: int, capacity: int) -> float:
     """Safely compute occupancy ratio, avoiding division by zero if capacity is invalid."""
     if capacity <= 0:
         return 0.0
-    return round(float(count) / float(capacity), 4)
+    valid_count = max(0, int(count))
+    return round(float(valid_count) / float(capacity), 4)
 
 
 def calculate_headroom(count: int, capacity: int) -> int:
     """Compute remaining safe headcount capacity headroom."""
     if capacity <= 0:
         return 0
-    return max(0, capacity - count)
+    valid_count = max(0, int(count))
+    return max(0, capacity - valid_count)
 
 
 def calculate_headroom_ratio(count: int, capacity: int) -> float:
@@ -93,6 +96,11 @@ class OccupancyMonitor:
     def get_normalized_risk_score(self, occupancy_ratio: float) -> float:
         """Normalized 0.0 - 1.0 occupancy score for Risk Engine ingestion."""
         return min(1.0, max(0.0, round(float(occupancy_ratio), 4)))
+
+    def reset(self):
+        """Reset internal history and state."""
+        if hasattr(self.analyzer, "reset"):
+            self.analyzer.reset()
 
 
 __all__ = [

@@ -98,39 +98,51 @@ class EarlyWarningAlertManager:
         alert = self.process_projection(projection)
         return projection, alert
 
-    def process_projection(self, projection: EarlyWarningProjection) -> Optional[EarlyWarningAlert]:
+    def process_projection(self, projection: Any, **kwargs) -> Optional[EarlyWarningAlert]:
         """
-        Evaluate an EarlyWarningProjection. Withholds alerts if accuracy status is INSUFFICIENT_DATA
+        Evaluate an EarlyWarningProjection or raw projection metrics. Withholds alerts if accuracy status is INSUFFICIENT_DATA
         or if is_early_warning is False. Deduplicates alerts within cooldown window.
         """
-        if not projection.is_early_warning:
+        if projection is None:
             return None
 
-        if projection.accuracy_status == EarlyWarningAccuracyStatus.INSUFFICIENT_DATA:
-            logger.debug(f"Withholding early warning for zone {projection.zone_id}: Insufficient data.")
+        # If projection is passed as a float/number with kwargs, delegate to process_telemetry
+        if isinstance(projection, (int, float)):
+            kw = dict(kwargs)
+            zid = kw.pop("zone_id", "scene_overall")
+            ts = kw.pop("timestamp", time.time())
+            p_obj, alert = self.process_telemetry(zone_id=zid, timestamp=ts, **kw)
+            return alert
+
+        if not getattr(projection, "is_early_warning", False):
             return None
 
-        zone_id = projection.zone_id
-        now = projection.timestamp
+        acc_stat = getattr(projection, "accuracy_status", None)
+        if acc_stat == EarlyWarningAccuracyStatus.INSUFFICIENT_DATA or str(acc_stat) == "INSUFFICIENT_DATA":
+            logger.debug(f"Withholding early warning for zone {getattr(projection, 'zone_id', 'unknown')}: Insufficient data.")
+            return None
+
+        zone_id = str(getattr(projection, "zone_id", "scene_overall"))
+        now = float(getattr(projection, "timestamp", time.time()))
 
         # Check zone cooldown for deduplication
         last_time = self.last_zone_alert_time.get(zone_id, 0.0)
         cooldown = self.config.cooldown_seconds
 
-        # Check if an existing ACTIVE alert exists for this zone
+        # Check if an existing ACTIVE or ACKNOWLEDGED alert exists for this zone
         existing_active = next(
-            (a for a in self.active_alerts.values() if a.zone_id == zone_id and a.status == "ACTIVE"),
+            (a for a in self.active_alerts.values() if a.zone_id == zone_id and a.status in ["ACTIVE", "ACKNOWLEDGED"] and not a.resolved),
             None,
         )
 
         if existing_active:
             # Update telemetry on existing active alert without creating duplicate
-            existing_active.confidence_score = projection.confidence_score
-            existing_active.estimated_lead_minutes = projection.estimated_lead_minutes
-            existing_active.metrics = projection.metrics
-            existing_active.reason = projection.reason
-            existing_active.steward_action = projection.steward_action
-            existing_active.severity = projection.severity
+            existing_active.confidence_score = getattr(projection, "confidence_score", existing_active.confidence_score)
+            existing_active.estimated_lead_minutes = getattr(projection, "estimated_lead_minutes", existing_active.estimated_lead_minutes)
+            existing_active.metrics = getattr(projection, "metrics", existing_active.metrics)
+            existing_active.reason = getattr(projection, "reason", existing_active.reason)
+            existing_active.steward_action = getattr(projection, "steward_action", existing_active.steward_action)
+            existing_active.severity = getattr(projection, "severity", existing_active.severity)
             return existing_active
 
         if (now - last_time) < cooldown:

@@ -67,13 +67,16 @@ class Tracker:
         if not self._is_initialized:
             self.initialize()
 
+        if detection_result is None:
+            detection_result = DetectionResult(detections=[])
+
         if context is None:
             context = TrackingContext(
                 frame_number=getattr(detection_result, "frame_number", 0),
                 timestamp=getattr(detection_result, "timestamp", time.time()),
                 original_frame_shape=(
-                    getattr(detection_result, "image_height", 1080),
-                    getattr(detection_result, "image_width", 1920),
+                    getattr(detection_result, "image_height", 1080) if getattr(detection_result, "image_height", 0) > 0 else 1080,
+                    getattr(detection_result, "image_width", 1920) if getattr(detection_result, "image_width", 0) > 0 else 1920,
                 ),
             )
 
@@ -105,6 +108,7 @@ class Tracker:
 
             # 2. Extract appearance signatures & match candidates against lost gallery (if frame provided)
             if frame is not None:
+                reid_updated = False
                 for track in tracks:
                     if track.state == "active":
                         sig = self.reid.extract_from_frame(frame, track.bbox)
@@ -117,9 +121,16 @@ class Tracker:
                                     candidate_bbox=track.bbox,
                                     current_frame=context.frame_number,
                                     current_timestamp=context.timestamp,
+                                    candidate_track_id=track.track_id,
                                 )
                                 if match is not None:
+                                    old_id = track.track_id
                                     track.track_id = match.old_track_id
+                                    # Update underlying tracker ID to preserve identity across subsequent frames
+                                    for bt in active_tracks:
+                                        if getattr(bt, "id", None) == old_id:
+                                            bt.id = match.old_track_id
+                                    reid_updated = True
 
                             # Update active track signature gallery
                             self.reid.register_active_track(
@@ -129,6 +140,10 @@ class Tracker:
                                 frame_number=context.frame_number,
                                 timestamp=context.timestamp,
                             )
+
+                # Re-validate if identities were updated
+                if reid_updated:
+                    val_report = self.validator.validate_tracks(tracks)
 
             # 3. Prune expired entries beyond TTL
             self.reid.prune_gallery(context.frame_number)
@@ -166,31 +181,54 @@ class Tracker:
         if not detections:
             return np.empty((0, 4), dtype=np.float32), np.empty((0,), dtype=np.float32)
 
-        boxes = np.array([d.bbox for d in detections], dtype=np.float32)
-        scores = np.array([d.confidence for d in detections], dtype=np.float32)
+        valid_boxes = []
+        valid_scores = []
+        for d in detections:
+            if d is None or not hasattr(d, "bbox") or len(d.bbox) < 4:
+                continue
+            box = d.bbox[:4]
+            try:
+                b_floats = [float(b) for b in box]
+                if any(np.isnan(b_floats)) or any(np.isinf(b_floats)):
+                    continue
+                valid_boxes.append(b_floats)
+                valid_scores.append(float(getattr(d, "confidence", 1.0)))
+            except (ValueError, TypeError):
+                continue
+
+        if not valid_boxes:
+            return np.empty((0, 4), dtype=np.float32), np.empty((0,), dtype=np.float32)
+
+        boxes = np.array(valid_boxes, dtype=np.float32)
+        scores = np.array(valid_scores, dtype=np.float32)
         return boxes, scores
 
     def _bytetrack_to_tracks(self, bytetracks: List, detection_result: DetectionResult) -> List[TrackedPerson]:
         tracks = []
         for bt in bytetracks:
+            if bt is None:
+                continue
             bbox = bt.get_state()
+            if bbox is None or len(bbox) < 4:
+                continue
             history = bt.history[-30:] if hasattr(bt, "history") and bt.history else []
-            bbox_history = [h.flatten().tolist() for h in history]
+            bbox_history = [h.flatten().tolist() for h in history if hasattr(h, "flatten") and len(h.flatten()) >= 4]
             centroid_history = [
                 [(h.flatten()[0] + h.flatten()[2]) / 2.0, (h.flatten()[1] + h.flatten()[3]) / 2.0]
-                for h in history
+                for h in history if hasattr(h, "flatten") and len(h.flatten()) >= 4
             ] if history else []
 
+            conf_val = float(getattr(bt, "confidence", 1.0))
             track = TrackedPerson(
-                track_id=bt.id,
-                bbox=bbox.tolist(),
-                confidence=1.0,
+                track_id=int(bt.id),
+                bbox=[float(b) for b in bbox[:4]],
+                confidence=conf_val,
                 class_id=0,
                 class_name="person",
-                age=bt.age,
-                hits=bt.hits,
-                time_since_update=bt.time_since_update,
-                state=bt.state,
+                age=int(getattr(bt, "age", 0)),
+                hits=int(getattr(bt, "hits", 1)),
+                time_since_update=int(getattr(bt, "time_since_update", 0)),
+                state=str(getattr(bt, "state", "active")),
                 bbox_history=bbox_history,
                 centroid_history=centroid_history,
             )

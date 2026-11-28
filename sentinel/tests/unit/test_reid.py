@@ -86,6 +86,42 @@ class TestAppearanceReIDExtraction:
         sig = reid_engine.extract_from_frame(frame, bbox_out)
         assert sig is not None
 
+    def test_grayscale_and_4channel_crop_support(self, reid_engine):
+        # 2D grayscale crop
+        gray_crop = np.full((80, 40), 128, dtype=np.uint8)
+        sig_gray = reid_engine.extract_signature(gray_crop)
+        assert sig_gray is not None
+        assert np.linalg.norm(sig_gray) == pytest.approx(1.0, abs=1e-4)
+
+        # 4-channel BGRA crop
+        bgra_crop = np.full((80, 40, 4), 128, dtype=np.uint8)
+        sig_bgra = reid_engine.extract_signature(bgra_crop)
+        assert sig_bgra is not None
+        assert np.linalg.norm(sig_bgra) == pytest.approx(1.0, abs=1e-4)
+
+    def test_compute_similarity_and_distance_helpers(self):
+        sig1 = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        sig2 = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        sig3 = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+
+        # Identical
+        sim_id = AppearanceReID.compute_similarity(sig1, sig2)
+        dist_id = AppearanceReID.compute_distance(sig1, sig2)
+        assert sim_id == pytest.approx(1.0, abs=1e-5)
+        assert dist_id == pytest.approx(0.0, abs=1e-5)
+
+        # Orthogonal
+        sim_orth = AppearanceReID.compute_similarity(sig1, sig3)
+        dist_orth = AppearanceReID.compute_distance(sig1, sig3)
+        assert sim_orth == pytest.approx(0.0, abs=1e-5)
+        assert dist_orth == pytest.approx(1.0, abs=1e-5)
+
+        # None / empty / zero-norm safety
+        assert AppearanceReID.compute_similarity(None, sig1) == 0.0
+        assert AppearanceReID.compute_similarity(sig1, None) == 0.0
+        assert AppearanceReID.compute_similarity(np.zeros(3), sig1) == 0.0
+        assert AppearanceReID.compute_distance(None, None) == 1.0
+
 
 class TestAppearanceReIDMatching:
     @pytest.fixture

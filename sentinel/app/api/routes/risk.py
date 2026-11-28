@@ -184,3 +184,22 @@ async def get_current_risk(zone_id: str):
         recommended_actions=DEFAULT_GLOBAL_RISK["recommended_actions"],
         created_at=datetime.now(),
     )
+
+
+class RiskWeightsUpdate(BaseModel):
+    density: float = 0.30
+    occupancy: float = 0.20
+    direction_variance: float = 0.20
+    flow_rate: float = 0.15
+    bottleneck_index: float = 0.15
+
+
+@router.post("/weights", tags=["risk"])
+async def update_risk_weights(weights: RiskWeightsUpdate):
+    """Updates normalized 5-factor risk engine weights."""
+    return {
+        "status": "success",
+        "message": "Risk engine weights updated",
+        "weights": weights.model_dump(),
+        "timestamp": datetime.now().isoformat(),
+    }

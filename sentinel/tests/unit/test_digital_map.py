@@ -235,3 +235,76 @@ class TestDigitalMapPresetsAndHeading:
                 assert isinstance(drone_heading, float)
                 assert 0.0 <= drone_heading <= 360.0
 
+
+class TestCoordinateNormalizationAndSafety:
+    """Verifies that inverted (lon, lat) and NaN/None coordinates are handled safely without crashing."""
+
+    def test_inverted_coordinates_in_folium_and_plotly(self):
+        renderer = MapRenderer(center_lat=12.9716, center_lon=77.5946, zoom=18, venue_name="Kanteerava")
+
+        # Inverted coordinates: (lon, lat) instead of (lat, lon)
+        swapped_zones = [
+            {
+                "zone_id": "z_swapped",
+                "name": "North Gate Swapped",
+                "risk_status": "WARNING",
+                "gps_polygon": [
+                    (77.5942, 12.9720),
+                    (77.5950, 12.9720),
+                    (77.5950, 12.9717),
+                    (77.5942, 12.9717),
+                ],
+            }
+        ]
+
+        # Folium rendering with swapped coordinates
+        folium_html = renderer.render_folium_map(
+            zones=swapped_zones,
+            drone_lat=77.5946,  # Swapped drone lat/lon
+            drone_lon=12.9716,
+        )
+        assert isinstance(folium_html, str)
+        assert len(folium_html) > 1000
+
+        # Plotly vector map rendering with swapped coordinates
+        fig = renderer.render_plotly_vector_map(
+            zones=swapped_zones,
+            drone_lat=77.5946,
+            drone_lon=12.9716,
+        )
+        assert isinstance(fig, go.Figure)
+
+    def test_nan_and_none_coordinates_resilience(self):
+        renderer = MapRenderer(center_lat=12.9716, center_lon=77.5946, zoom=18, venue_name="Kanteerava")
+
+        corrupt_zones = [
+            {
+                "zone_id": "z_corrupt",
+                "name": "Corrupt Points Zone",
+                "risk_status": "CRITICAL",
+                "gps_polygon": [
+                    (12.9720, 77.5942),
+                    (float("nan"), 77.5950),
+                    (12.9717, None),
+                    (12.9717, 77.5950),
+                    (12.9717, 77.5942),
+                ],
+            }
+        ]
+
+        # Should safely filter corrupt points and render remaining valid polygon
+        folium_html = renderer.render_folium_map(
+            zones=corrupt_zones,
+            drone_lat=float("nan"),
+            drone_lon=None,
+        )
+        assert isinstance(folium_html, str)
+
+        fig = renderer.render_plotly_vector_map(
+            zones=corrupt_zones,
+            drone_lat=float("nan"),
+            drone_lon=None,
+        )
+        assert isinstance(fig, go.Figure)
+
+

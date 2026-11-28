@@ -19,11 +19,15 @@ from app.tracking.models import Track
 
 def calculate_inflow_outflow_ratio(inflow: float, outflow: float) -> float:
     """Compute ratio of ingress flow to egress flow (> 1.0 indicates ingress surplus)."""
-    return round(float(inflow / max(0.1, outflow)), 2)
+    if not (np.isfinite(inflow) and np.isfinite(outflow)):
+        return 1.0
+    return round(float(max(0.0, inflow) / max(0.1, outflow)), 2)
 
 
 def calculate_net_accumulation_rate(inflow: float, outflow: float) -> float:
     """Compute net crowd accumulation rate (persons/min)."""
+    if not (np.isfinite(inflow) and np.isfinite(outflow)):
+        return 0.0
     return round(float(inflow - outflow), 2)
 
 
@@ -59,6 +63,11 @@ class FlowAnalyzerWrapper:
     def get_normalized_risk_score(self, flow_result: FlowResult) -> float:
         """Returns normalized 0.0 - 1.0 flow risk score for Risk Engine."""
         return min(1.0, max(0.0, round(flow_result.risk_score / 100.0, 4)))
+
+    def reset(self):
+        """Reset internal history and state."""
+        if hasattr(self.analyzer, "reset"):
+            self.analyzer.reset()
 
 
 __all__ = [

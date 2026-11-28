@@ -94,6 +94,29 @@ class AppearanceReID:
         self._is_initialized = True
         return True
 
+    @staticmethod
+    def compute_similarity(sig1: Optional[np.ndarray], sig2: Optional[np.ndarray]) -> float:
+        """Computes cosine similarity between two appearance signatures in range [-1.0, 1.0]."""
+        if sig1 is None or sig2 is None:
+            return 0.0
+        try:
+            v1 = np.asarray(sig1, dtype=np.float32).flatten()
+            v2 = np.asarray(sig2, dtype=np.float32).flatten()
+            if v1.size == 0 or v2.size == 0 or v1.shape != v2.shape:
+                return 0.0
+            n1 = float(np.linalg.norm(v1))
+            n2 = float(np.linalg.norm(v2))
+            if n1 < 1e-7 or n2 < 1e-7 or np.isnan(n1) or np.isnan(n2):
+                return 0.0
+            return float(np.dot(v1, v2) / (n1 * n2))
+        except Exception:
+            return 0.0
+
+    @staticmethod
+    def compute_distance(sig1: Optional[np.ndarray], sig2: Optional[np.ndarray]) -> float:
+        """Computes cosine distance (1.0 - similarity) in range [0.0, 2.0]."""
+        return max(0.0, 1.0 - AppearanceReID.compute_similarity(sig1, sig2))
+
     def extract_signature(self, crop: np.ndarray) -> Optional[np.ndarray]:
         """
         Extracts a compact, L2-normalized appearance signature from a person image crop.
@@ -101,6 +124,24 @@ class AppearanceReID:
         """
         if crop is None or not isinstance(crop, np.ndarray) or crop.size == 0:
             return None
+
+        # Standardize input channels to 3-channel BGR uint8
+        if crop.ndim == 2:
+            crop = cv2.cvtColor(crop, cv2.COLOR_GRAY2BGR)
+        elif crop.ndim == 3 and crop.shape[2] == 4:
+            crop = cv2.cvtColor(crop, cv2.COLOR_BGRA2BGR)
+        elif crop.ndim == 3 and crop.shape[2] == 1:
+            crop = cv2.cvtColor(crop, cv2.COLOR_GRAY2BGR)
+        elif crop.ndim != 3 or crop.shape[2] != 3:
+            return None
+
+        if crop.dtype != np.uint8:
+            try:
+                if np.isnan(crop).any() or np.isinf(crop).any():
+                    return None
+                crop = np.clip(crop, 0, 255).astype(np.uint8)
+            except Exception:
+                return None
 
         h, w = crop.shape[:2]
         min_w, min_h = self.config.min_crop_size
@@ -136,7 +177,7 @@ class AppearanceReID:
             stripe_hsv = hsv[y_start:y_end, :]
             stripe_lab = lab[y_start:y_end, :]
 
-            # 1. HSV 3D/1D Histograms
+            # 1. HSV 1D Histograms
             hist_h = cv2.calcHist([stripe_hsv], [0], None, [h_bins], [0, 180]).flatten()
             hist_s = cv2.calcHist([stripe_hsv], [1], None, [s_bins], [0, 256]).flatten()
             hist_v = cv2.calcHist([stripe_hsv], [2], None, [v_bins], [0, 256]).flatten()
@@ -145,11 +186,10 @@ class AppearanceReID:
             hist_a = cv2.calcHist([stripe_lab], [1], None, [a_bins], [0, 256]).flatten()
             hist_b = cv2.calcHist([stripe_lab], [2], None, [b_bins], [0, 256]).flatten()
 
-            # 3. Simple Horizontal & Vertical Gradient Energy (Texture)
-            gray_stripe = cv2.cvtColor(stripe_hsv, cv2.COLOR_HSV2BGR)
-            gray_stripe = cv2.cvtColor(gray_stripe, cv2.COLOR_BGR2GRAY)
-            grad_x = np.abs(cv2.Sobel(gray_stripe, cv2.CV_32F, 1, 0, ksize=3)).mean()
-            grad_y = np.abs(cv2.Sobel(gray_stripe, cv2.CV_32F, 0, 1, ksize=3)).mean()
+            # 3. Horizontal & Vertical Gradient Energy (Texture) directly from BGR crop slice
+            gray_stripe = cv2.cvtColor(crop[y_start:y_end, :], cv2.COLOR_BGR2GRAY)
+            grad_x = float(np.abs(cv2.Sobel(gray_stripe, cv2.CV_32F, 1, 0, ksize=3)).mean())
+            grad_y = float(np.abs(cv2.Sobel(gray_stripe, cv2.CV_32F, 0, 1, ksize=3)).mean())
             grad_features = np.array([grad_x, grad_y], dtype=np.float32)
 
             # Concatenate stripe sub-vector and normalize
@@ -164,10 +204,13 @@ class AppearanceReID:
         full_signature = np.concatenate(feature_parts).astype(np.float32)
 
         # Global L2 Normalization
-        global_norm = np.linalg.norm(full_signature)
-        if global_norm > 1e-7:
+        global_norm = float(np.linalg.norm(full_signature))
+        if global_norm > 1e-7 and not np.isnan(global_norm) and not np.isinf(global_norm):
             full_signature /= global_norm
         else:
+            return None
+
+        if np.isnan(full_signature).any() or np.isinf(full_signature).any():
             return None
 
         return full_signature
@@ -180,11 +223,21 @@ class AppearanceReID:
         if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
             return None
 
+        if not bbox or len(bbox) < 4:
+            return None
+
+        try:
+            b0, b1, b2, b3 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+            if any(np.isnan([b0, b1, b2, b3])) or any(np.isinf([b0, b1, b2, b3])):
+                return None
+        except (ValueError, TypeError):
+            return None
+
         h, w = frame.shape[:2]
-        x1 = max(0, min(int(round(bbox[0])), w - 1))
-        y1 = max(0, min(int(round(bbox[1])), h - 1))
-        x2 = max(0, min(int(round(bbox[2])), w))
-        y2 = max(0, min(int(round(bbox[3])), h))
+        x1 = max(0, min(int(round(b0)), w - 1))
+        y1 = max(0, min(int(round(b1)), h - 1))
+        x2 = max(0, min(int(round(b2)), w))
+        y2 = max(0, min(int(round(b3)), h))
 
         if (x2 - x1) < self.config.min_crop_size[0] or (y2 - y1) < self.config.min_crop_size[1]:
             return None
@@ -260,28 +313,48 @@ class AppearanceReID:
         candidate_bbox: list[float],
         current_frame: int,
         current_timestamp: float = 0.0,
+        candidate_track_id: Optional[int] = None,
     ) -> Optional[ReIDMatch]:
         """
         Compares candidate appearance signature against all unexpired lost tracks.
         Returns ReIDMatch if cosine similarity and spatial gating pass, else None.
         """
-        if not self.config.enabled or candidate_sig is None or len(self.lost_gallery) == 0:
+        if (
+            not self.config.enabled
+            or candidate_sig is None
+            or len(self.lost_gallery) == 0
+            or not candidate_bbox
+            or len(candidate_bbox) < 4
+        ):
             return None
 
+        try:
+            cb = [float(b) for b in candidate_bbox[:4]]
+            if any(np.isnan(cb)) or any(np.isinf(cb)):
+                return None
+        except (ValueError, TypeError):
+            return None
+
+        best_score = -1.0
         best_sim = -1.0
         best_match_id = -1
         best_dist = 99999.0
 
-        c_cx = (candidate_bbox[0] + candidate_bbox[2]) / 2.0
-        c_cy = (candidate_bbox[1] + candidate_bbox[3]) / 2.0
+        c_cx = (cb[0] + cb[2]) / 2.0
+        c_cy = (cb[1] + cb[3]) / 2.0
 
         for track_id, entry in list(self.lost_gallery.items()):
             # TTL check
             if (current_frame - entry.last_seen_frame) > self.config.ttl_frames:
                 continue
 
+            if candidate_sig.shape != entry.signature.shape:
+                continue
+
             # Cosine similarity (since both vectors are L2-normalized, dot product = cosine sim)
             sim = float(np.dot(candidate_sig, entry.signature))
+            if sim < self.config.similarity_threshold:
+                continue
 
             # Spatial distance check
             e_cx = (entry.last_bbox[0] + entry.last_bbox[2]) / 2.0
@@ -291,7 +364,12 @@ class AppearanceReID:
             if dist > self.config.max_spatial_distance:
                 continue
 
-            if sim > best_sim:
+            # Proximity-weighted matching score
+            norm_dist = min(1.0, dist / max(self.config.max_spatial_distance, 1.0))
+            score = sim * (1.0 - 0.25 * norm_dist)
+
+            if score > best_score:
+                best_score = score
                 best_sim = sim
                 best_match_id = track_id
                 best_dist = dist
@@ -299,7 +377,7 @@ class AppearanceReID:
         if best_sim >= self.config.similarity_threshold and best_match_id != -1:
             match = ReIDMatch(
                 old_track_id=best_match_id,
-                new_track_id=best_match_id,
+                new_track_id=candidate_track_id if candidate_track_id is not None else best_match_id,
                 similarity=best_sim,
                 spatial_distance=best_dist,
                 frame_number=current_frame,
@@ -308,6 +386,11 @@ class AppearanceReID:
             # Remove from lost gallery since identity is restored
             if best_match_id in self.lost_gallery:
                 restored_entry = self.lost_gallery.pop(best_match_id)
+                restored_entry.state = "active"
+                restored_entry.hits += 1
+                restored_entry.last_seen_frame = current_frame
+                restored_entry.last_seen_timestamp = current_timestamp
+                restored_entry.last_bbox = [float(b) for b in candidate_bbox[:4]]
                 self.active_gallery[best_match_id] = restored_entry
 
             self.total_matches += 1

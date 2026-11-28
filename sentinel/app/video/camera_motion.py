@@ -75,9 +75,14 @@ class CameraMotionCompensator:
         if curr_frame is None or curr_frame.size == 0:
             return CameraMotionResult(is_valid=False, confidence=0.0)
 
-        # Convert to grayscale
+        # Convert to grayscale safely (handles 2D, 1-channel, 3-channel, 4-channel BGRA)
         if len(curr_frame.shape) == 3:
-            curr_gray = cv2.cvtColor(curr_frame, cv2.COLOR_BGR2GRAY)
+            if curr_frame.shape[2] == 1:
+                curr_gray = curr_frame[:, :, 0].copy()
+            elif curr_frame.shape[2] == 4:
+                curr_gray = cv2.cvtColor(curr_frame, cv2.COLOR_BGRA2GRAY)
+            else:
+                curr_gray = cv2.cvtColor(curr_frame, cv2.COLOR_BGR2GRAY)
         else:
             curr_gray = curr_frame.copy()
 

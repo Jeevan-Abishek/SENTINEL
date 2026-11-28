@@ -10,9 +10,42 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional, List, Dict, Any, Union, Deque
 from collections import deque, defaultdict
+import time
 import numpy as np
 from loguru import logger
 from pydantic import BaseModel, Field
+
+
+def _extract_val(obj: Any, *keys: str, default: Any = None) -> Any:
+    """Extract first non-None value from object attribute or dict key."""
+    if obj is None:
+        return default
+    for k in keys:
+        if isinstance(obj, dict):
+            if k in obj and obj[k] is not None:
+                return obj[k]
+        elif hasattr(obj, k):
+            v = getattr(obj, k)
+            if v is not None:
+                return v
+    return default
+
+
+def _safe_float(val: Any, default: float = 0.0, min_val: Optional[float] = None, max_val: Optional[float] = None) -> float:
+    """Safely convert value to finite float with optional bounds clamping."""
+    if val is None:
+        res = default
+    else:
+        try:
+            f = float(val)
+            res = f if np.isfinite(f) else default
+        except (ValueError, TypeError):
+            res = default
+    if min_val is not None:
+        res = max(min_val, res)
+    if max_val is not None:
+        res = min(max_val, res)
+    return float(res)
 
 
 class EarlyWarningAccuracyStatus(str, Enum):
@@ -147,8 +180,13 @@ class EarlyWarningEngine:
         if occupancy_ratio == 0.0 and capacity > 0 and current_count > 0:
             occupancy_ratio = current_count / float(capacity)
 
+        ts = _safe_float(timestamp, default=time.time())
+        # Detect video rewind or stream loop
+        if self.history[zone_id] and ts < self.history[zone_id][-1].timestamp:
+            self.history[zone_id].clear()
+
         win = EarlyWarningTrendWindow(
-            timestamp=float(timestamp),
+            timestamp=float(ts),
             avg_density=float(max(0.0, avg_density)),
             max_density=float(max(0.0, max(max_density, avg_density))),
             current_count=int(max(0, current_count)),
@@ -188,56 +226,83 @@ class EarlyWarningEngine:
         movement_result: Optional[Any] = None,
         flow_result: Optional[Any] = None,
         bottleneck_result: Optional[Any] = None,
+        **kwargs,
     ) -> EarlyWarningProjection:
         """
         Evaluate 5+ minute forward projection for a zone with strict accuracy gating.
         Returns EarlyWarningProjection with accuracy_status, confidence_score, and lead time.
         """
+        if avg_density is None and "current_density" in kwargs:
+            avg_density = kwargs["current_density"]
+        if max_density is None and "current_density" in kwargs:
+            max_density = kwargs["current_density"]
+        if avg_track_confidence is None and "tracking_confidence" in kwargs:
+            avg_track_confidence = kwargs["tracking_confidence"]
         # 1. Unify and extract incoming telemetry
-        d_avg = avg_density
-        d_max = max_density
+        d_avg = _safe_float(avg_density, default=0.0, min_val=0.0) if avg_density is not None else None
+        d_max = _safe_float(max_density, default=0.0, min_val=0.0) if max_density is not None else None
         if density_result is not None:
-            d_avg = getattr(density_result, "avg_density", getattr(density_result, "density_p_sqm", d_avg or 0.0))
-            d_max = getattr(density_result, "max_density", getattr(density_result, "max_density_p_sqm", d_max or d_avg or 0.0))
+            raw_avg = _extract_val(density_result, "avg_density", "density_p_sqm")
+            raw_max = _extract_val(density_result, "max_density", "max_density_p_sqm")
+            if raw_avg is not None:
+                d_avg = _safe_float(raw_avg, default=0.0, min_val=0.0)
+            if raw_max is not None:
+                d_max = _safe_float(raw_max, default=0.0, min_val=0.0)
         d_avg = d_avg if d_avg is not None else 0.0
         d_max = d_max if d_max is not None else d_avg
 
-        c_cnt = current_count
-        c_cap = capacity
-        c_occ = occupancy_ratio
+        c_cnt = int(current_count) if current_count is not None else None
+        c_cap = int(capacity) if capacity is not None else None
+        c_occ = _safe_float(occupancy_ratio, default=0.0, min_val=0.0) if occupancy_ratio is not None else None
         if occupancy_result is not None:
-            c_cnt = getattr(occupancy_result, "current_count", getattr(occupancy_result, "count", c_cnt or 0))
-            c_cap = getattr(occupancy_result, "capacity", c_cap or 100)
-            c_occ = getattr(occupancy_result, "occupancy_ratio", getattr(occupancy_result, "ratio", c_occ or 0.0))
+            raw_cnt = _extract_val(occupancy_result, "current_count", "count")
+            raw_cap = _extract_val(occupancy_result, "capacity")
+            raw_occ = _extract_val(occupancy_result, "occupancy_ratio", "ratio")
+            if raw_cnt is not None:
+                c_cnt = int(max(0, int(raw_cnt)))
+            if raw_cap is not None:
+                c_cap = int(max(1, int(raw_cap)))
+            if raw_occ is not None:
+                c_occ = _safe_float(raw_occ, default=0.0, min_val=0.0)
         c_cnt = c_cnt if c_cnt is not None else 0
         c_cap = c_cap if c_cap is not None else 100
         c_occ = c_occ if c_occ is not None else (c_cnt / float(max(1, c_cap)))
 
-        f_in = inflow_rate
-        f_out = outflow_rate
-        f_net = net_accumulation_rate
+        f_in = _safe_float(inflow_rate, default=0.0, min_val=0.0) if inflow_rate is not None else None
+        f_out = _safe_float(outflow_rate, default=0.0, min_val=0.0) if outflow_rate is not None else None
+        f_net = _safe_float(net_accumulation_rate, default=0.0) if net_accumulation_rate is not None else None
         if flow_result is not None:
-            f_in = getattr(flow_result, "inflow_rate_ppm", getattr(flow_result, "entry_flow", f_in or 0.0))
-            f_out = getattr(flow_result, "outflow_rate_ppm", getattr(flow_result, "exit_flow", f_out or 0.0))
-            f_net = getattr(flow_result, "net_accumulation_rate_ppm", getattr(flow_result, "net_flow", f_net or (f_in - f_out)))
+            raw_in = _extract_val(flow_result, "inflow_rate_ppm", "entry_flow")
+            raw_out = _extract_val(flow_result, "outflow_rate_ppm", "exit_flow")
+            raw_net = _extract_val(flow_result, "net_accumulation_rate_ppm", "net_flow")
+            if raw_in is not None:
+                f_in = _safe_float(raw_in, default=0.0, min_val=0.0)
+            if raw_out is not None:
+                f_out = _safe_float(raw_out, default=0.0, min_val=0.0)
+            if raw_net is not None:
+                f_net = _safe_float(raw_net, default=0.0)
         f_in = f_in if f_in is not None else 0.0
         f_out = f_out if f_out is not None else 0.0
         f_net = f_net if f_net is not None else (f_in - f_out)
 
-        m_spd = mean_speed
+        m_spd = _safe_float(mean_speed, default=1.2, min_val=0.0) if mean_speed is not None else None
         if movement_result is not None:
-            m_spd = getattr(movement_result, "avg_speed", getattr(movement_result, "avg_speed_mps", m_spd or 1.2))
+            raw_spd = _extract_val(movement_result, "avg_speed", "avg_speed_mps")
+            if raw_spd is not None:
+                m_spd = _safe_float(raw_spd, default=1.2, min_val=0.0)
         m_spd = m_spd if m_spd is not None else 1.2
 
-        b_sc = bottleneck_score
+        b_sc = _safe_float(bottleneck_score, default=0.0, min_val=0.0, max_val=1.0) if bottleneck_score is not None else None
         if bottleneck_result is not None:
-            b_sc = getattr(bottleneck_result, "bottleneck_score", b_sc or 0.0)
-            if b_sc > 1.0:
-                b_sc = b_sc / 100.0
+            raw_bn = _extract_val(bottleneck_result, "bottleneck_score")
+            if raw_bn is not None:
+                b_sc = _safe_float(raw_bn, default=0.0, min_val=0.0, max_val=1.0)
+                if b_sc > 1.0:
+                    b_sc = b_sc / 100.0
         b_sc = b_sc if b_sc is not None else 0.0
 
-        trk_conf = avg_track_confidence if avg_track_confidence is not None else 0.85
-        s_cnt = sample_count if sample_count is not None else max(1, c_cnt)
+        trk_conf = _safe_float(avg_track_confidence, default=0.85, min_val=0.0, max_val=1.0)
+        s_cnt = int(sample_count) if sample_count is not None else max(1, c_cnt)
 
         # 2. Record to historical window buffer
         self.record_window(
@@ -396,21 +461,28 @@ class EarlyWarningEngine:
         # -------------------------------------------------------------
         h_min = self.config.horizon_minutes  # 5.0 min
         projected_density_5min = max(0.0, cur_density + (density_slope * h_min))
+        if not np.isfinite(projected_density_5min):
+            projected_density_5min = cur_density
 
         # Projected occupancy at t+5min based on sustained net inflow rate
         projected_occupancy_5min = max(0.0, float(cur_count) + (mean_net_inflow * h_min))
+        if not np.isfinite(projected_occupancy_5min):
+            projected_occupancy_5min = float(cur_count)
 
         # Advance Lead Time (target >= 5.0 min advance warning window)
         # Time required to reach Warning threshold (2.5 p/m²) from current density
         w_thresh = self.config.density_warning_threshold
         c_thresh = self.config.density_critical_threshold
 
-        if density_slope > 0.02 and cur_density < w_thresh:
-            lead_time_min = (w_thresh - cur_density) / density_slope
-        elif density_slope > 0.02 and cur_density < c_thresh:
-            lead_time_min = (c_thresh - cur_density) / density_slope
-        elif density_slope > 0.02 and cur_density >= c_thresh:
+        if cur_density >= c_thresh:
             lead_time_min = 0.5  # Already critical
+        elif cur_density >= w_thresh:
+            if density_slope > 0.02:
+                lead_time_min = (c_thresh - cur_density) / density_slope
+            else:
+                lead_time_min = 1.0  # Already warning
+        elif density_slope > 0.02:
+            lead_time_min = (w_thresh - cur_density) / density_slope
         else:
             lead_time_min = 10.0  # Stable / non-critical horizon
 

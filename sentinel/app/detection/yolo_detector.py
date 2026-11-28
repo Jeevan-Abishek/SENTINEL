@@ -57,17 +57,33 @@ class YOLODetector(BaseDetector):
             from ultralytics import YOLO
 
             model_path = Path(self.config.model_path)
+            target_name = model_path.name
+
             candidate_paths = [
                 model_path,
-                settings.models_dir / model_path.name,
-                Path("data/models") / model_path.name,
-                Path("sentinel/data/models") / model_path.name,
-                settings.base_dir / "data" / "models" / model_path.name,
+                settings.models_dir / target_name,
+                settings.base_dir / target_name,
+                settings.base_dir / "data" / "models" / target_name,
+                Path("sentinel/data/models") / target_name,
+                Path("sentinel") / target_name,
+                Path("data/models") / target_name,
+                Path(target_name),
             ]
+
+            # If default or common YOLO weights were requested, search all known locations
+            if target_name in ("yolov8n.pt", "yolov8.pt", "yolo.pt", "") or not target_name:
+                candidate_paths.insert(1, settings.resolved_yolo_model_path)
+                candidate_paths.append(settings.models_dir / "yolov8n.pt")
+                candidate_paths.append(settings.base_dir / "yolov8n.pt")
+                candidate_paths.append(Path("sentinel/data/models/yolov8n.pt"))
+                candidate_paths.append(Path("sentinel/yolov8n.pt"))
+                candidate_paths.append(Path("data/models/yolov8n.pt"))
+                candidate_paths.append(Path("yolov8n.pt"))
+
             resolved_path = None
             for cp in candidate_paths:
-                if cp.exists() and cp.is_file():
-                    resolved_path = cp
+                if cp and cp.exists() and cp.is_file():
+                    resolved_path = cp.resolve()
                     break
 
             if resolved_path is None:
@@ -113,15 +129,92 @@ class YOLODetector(BaseDetector):
         if not self._is_loaded or self._model is None:
             raise InferenceError("Model not loaded. Call load_model() first.")
 
-        if not self.validate_input(frame):
-            raise InferenceError("Invalid input frame")
+        # Handle None frame safely without crashing
+        if frame is None:
+            orig_h, orig_w = (context.original_frame_shape if (context and context.original_frame_shape != (0, 0)) else (0, 0))
+            return DetectionResult(
+                detections=[],
+                frame_number=context.frame_number if context else 0,
+                timestamp=context.timestamp if context else 0.0,
+                processing_time_ms=0.0,
+                model_name=self._model_info.name if self._model_info else "yolov8n",
+                image_width=orig_w,
+                image_height=orig_h,
+                orig_width=orig_w,
+                orig_height=orig_h,
+                scale_x=context.scale_x if context else 1.0,
+                scale_y=context.scale_y if context else 1.0,
+                pad_left=context.pad_left if context else 0,
+                pad_top=context.pad_top if context else 0,
+            )
+
+        if not isinstance(frame, np.ndarray):
+            raise InferenceError(f"Frame must be np.ndarray, got {type(frame).__name__}")
+
+        if frame.size == 0:
+            orig_h, orig_w = (context.original_frame_shape if (context and context.original_frame_shape != (0, 0)) else (0, 0))
+            return DetectionResult(
+                detections=[],
+                frame_number=context.frame_number if context else 0,
+                timestamp=context.timestamp if context else 0.0,
+                processing_time_ms=0.0,
+                model_name=self._model_info.name if self._model_info else "yolov8n",
+                image_width=orig_w,
+                image_height=orig_h,
+                orig_width=orig_w,
+                orig_height=orig_h,
+                scale_x=context.scale_x if context else 1.0,
+                scale_y=context.scale_y if context else 1.0,
+                pad_left=context.pad_left if context else 0,
+                pad_top=context.pad_top if context else 0,
+            )
+
+        if frame.ndim not in (2, 3):
+            raise InferenceError(f"Frame must have 2 or 3 dimensions, got {frame.ndim}")
+
+        h, w = frame.shape[:2]
+        if h <= 0 or w <= 0:
+            orig_h, orig_w = (context.original_frame_shape if (context and context.original_frame_shape != (0, 0)) else (0, 0))
+            return DetectionResult(
+                detections=[],
+                frame_number=context.frame_number if context else 0,
+                timestamp=context.timestamp if context else 0.0,
+                processing_time_ms=0.0,
+                model_name=self._model_info.name if self._model_info else "yolov8n",
+                image_width=orig_w,
+                image_height=orig_h,
+                orig_width=orig_w,
+                orig_height=orig_h,
+                scale_x=context.scale_x if context else 1.0,
+                scale_y=context.scale_y if context else 1.0,
+                pad_left=context.pad_left if context else 0,
+                pad_top=context.pad_top if context else 0,
+            )
+
+        # Standardize non-3-channel frames (2D grayscale, 1-channel, 4-channel BGRA)
+        inf_frame = frame
+        if inf_frame.ndim == 2:
+            inf_frame = cv2.cvtColor(inf_frame, cv2.COLOR_GRAY2BGR)
+        elif inf_frame.ndim == 3:
+            if inf_frame.shape[2] == 1:
+                inf_frame = cv2.cvtColor(inf_frame, cv2.COLOR_GRAY2BGR)
+            elif inf_frame.shape[2] == 4:
+                inf_frame = cv2.cvtColor(inf_frame, cv2.COLOR_BGRA2BGR)
+            elif inf_frame.shape[2] != 3:
+                raise InferenceError(f"Unsupported channel count: {inf_frame.shape[2]}")
+
+        # Normalize float dtype to uint8 if needed
+        if inf_frame.dtype != np.uint8:
+            if np.issubdtype(inf_frame.dtype, np.floating) and float(np.nanmax(inf_frame)) <= 1.0:
+                inf_frame = (np.clip(inf_frame, 0.0, 1.0) * 255.0).astype(np.uint8)
+            else:
+                inf_frame = np.clip(inf_frame, 0, 255).astype(np.uint8)
 
         if context is None:
-            frame_shape = frame.shape[:2] if hasattr(frame, "shape") else (0, 0)
             context = DetectionContext(
                 frame_number=0,
                 timestamp=time.time(),
-                original_frame_shape=frame_shape,
+                original_frame_shape=(h, w),
             )
 
         start_time = time.perf_counter()
@@ -139,12 +232,12 @@ class YOLODetector(BaseDetector):
             if self.config.half_precision and self.config.device != "cpu":
                 kwargs["half"] = True
 
-            results = self._model(frame, **kwargs)
+            results = self._model(inf_frame, **kwargs)
             processing_time_ms = (time.perf_counter() - start_time) * 1000.0
 
-            detections = self._parse_results(results[0], frame.shape, context)
+            detections = self._parse_results(results[0], (h, w), context)
 
-            orig_h, orig_w = context.original_frame_shape if (context.original_frame_shape and context.original_frame_shape != (0, 0)) else frame.shape[:2]
+            orig_h, orig_w = context.original_frame_shape if (context.original_frame_shape and context.original_frame_shape != (0, 0)) else (h, w)
 
             return DetectionResult(
                 detections=detections,
@@ -226,15 +319,23 @@ class YOLODetector(BaseDetector):
                 y1 = (b[1] - pad_top) / max(scale_y, 1e-6)
                 x2 = (b[2] - pad_left) / max(scale_x, 1e-6)
                 y2 = (b[3] - pad_top) / max(scale_y, 1e-6)
-
-                x1 = float(np.clip(x1, 0, orig_w))
-                y1 = float(np.clip(y1, 0, orig_h))
-                x2 = float(np.clip(x2, 0, orig_w))
-                y2 = float(np.clip(y2, 0, orig_h))
-                mapped_box = [x1, y1, x2, y2]
             else:
-                mapped_box = [float(b[0]), float(b[1]), float(b[2]), float(b[3])]
+                x1 = float(b[0])
+                y1 = float(b[1])
+                x2 = float(b[2])
+                y2 = float(b[3])
 
+            # Ensure coordinates are properly clamped within original frame dimensions
+            x1 = float(np.clip(x1, 0, orig_w))
+            y1 = float(np.clip(y1, 0, orig_h))
+            x2 = float(np.clip(x2, 0, orig_w))
+            y2 = float(np.clip(y2, 0, orig_h))
+
+            # Skip degenerate boxes
+            if x2 <= x1 or y2 <= y1:
+                continue
+
+            mapped_box = [x1, y1, x2, y2]
             class_name = self._class_names.get(cls_id, self.config.person_class_name)
 
             detection = Detection(

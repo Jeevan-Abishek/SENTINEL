@@ -442,14 +442,16 @@ class ZoneCounter:
     def is_inside(self, point: Union[List[float], Tuple[float, float], np.ndarray]) -> bool:
         if self.zone_polygon is None:
             return True
-        if self._path is None:
-            try:
+        try:
+            pt = (float(point[0]), float(point[1]))
+            if not np.isfinite(pt[0]) or not np.isfinite(pt[1]):
+                return False
+            if self._path is None:
                 from matplotlib.path import Path
                 self._path = Path(self.zone_polygon)
-            except Exception:
-                return True
-        pt = (float(point[0]), float(point[1]))
-        return bool(self._path.contains_point(pt))
+            return bool(self._path.contains_point(pt))
+        except Exception:
+            return False
 
     def update(self, tracks: List, frame_number: int, frame_rate: float = 30.0, only_validated: bool = False):
         current_inside = set()
@@ -463,17 +465,22 @@ class ZoneCounter:
             if only_validated and not is_val:
                 continue
 
-            # Ground footprint contact point preferred, fallback to center_xy / centroid
-            if hasattr(track, "foot_xy") and track.foot_xy is not None:
-                pos = track.foot_xy
-            elif hasattr(track, "center_xy") and track.center_xy is not None:
-                pos = track.center_xy
-            elif hasattr(track, "centroid") and track.centroid is not None:
-                pos = track.centroid
-            elif hasattr(track, "bbox") and track.bbox is not None:
-                b = track.bbox
-                pos = [(b[0] + b[2]) / 2.0, b[3]]
-            else:
+            try:
+                # Ground footprint contact point preferred, fallback to center_xy / centroid
+                if hasattr(track, "foot_xy") and track.foot_xy is not None:
+                    pos = track.foot_xy
+                elif hasattr(track, "center_xy") and track.center_xy is not None:
+                    pos = track.center_xy
+                elif hasattr(track, "centroid") and track.centroid is not None:
+                    pos = track.centroid
+                elif hasattr(track, "bbox") and track.bbox is not None:
+                    b = track.bbox
+                    pos = [(float(b[0]) + float(b[2])) / 2.0, float(b[3])]
+                else:
+                    continue
+                if not np.isfinite(pos[0]) or not np.isfinite(pos[1]):
+                    continue
+            except (ValueError, TypeError, IndexError):
                 continue
             
             track_id = getattr(track, "track_id", None)
@@ -500,11 +507,13 @@ class ZoneCounter:
                 if not state.is_counted_entry:
                     self.entries += 1
                     state.is_counted_entry = True
+                    state.is_counted_exit = False
             elif not is_inside and was_inside:
                 state.zone_id = None
                 if not state.is_counted_exit:
                     self.exits += 1
                     state.is_counted_exit = True
+                    state.is_counted_entry = False
             
             centroid_val = getattr(track, "centroid", pos)
             if isinstance(centroid_val, tuple):
@@ -518,6 +527,15 @@ class ZoneCounter:
             st = self.track_states[track_id]
             if frame_number - st.last_seen_frame > 300:
                 del self.track_states[track_id]
+
+    def reset(self):
+        """Reset all counters, states, and cached unique track sets."""
+        self.current_count = 0
+        self.entries = 0
+        self.exits = 0
+        self.unique_tracks.clear()
+        self.track_states.clear()
+        self.validated_count = 0
 
     def get_counting_result(self, timestamp: float) -> CountingResult:
         net = self.entries - self.exits
@@ -548,7 +566,7 @@ class DensityAnalyzer:
         context: AnalyticsContext,
         frame_rate: float = 30.0
     ) -> DensityResult:
-        active_tracks = [t for t in tracks if getattr(t, "state", "active") == "active"]
+        active_tracks = [t for t in tracks if getattr(t, "state", "active") in ("active", "validated")]
         count = len(active_tracks)
 
         if context.zone_polygon is None and context.area_sqm is None:
@@ -557,11 +575,11 @@ class DensityAnalyzer:
         # If explicit area_sqm is provided in context, use it for calibrated density
         calibrated_area = getattr(context, "area_sqm", None)
         if calibrated_area and calibrated_area > 0:
-            real_density = count / calibrated_area
+            real_density = count / float(calibrated_area)
         else:
             real_density = None
 
-        if context.zone_polygon is not None:
+        if context.zone_polygon is not None and len(context.zone_polygon) >= 3:
             grid = self._create_grid(context)
             density_grid = self._map_tracks_to_grid(tracks, grid, context)
             valid_cells = density_grid[density_grid > 0]
@@ -604,7 +622,7 @@ class DensityAnalyzer:
         )
 
     def _compute_simple_density(self, tracks: List, context: AnalyticsContext) -> DensityResult:
-        active_tracks = [t for t in tracks if getattr(t, "state", "active") == "active"]
+        active_tracks = [t for t in tracks if getattr(t, "state", "active") in ("active", "validated")]
         area_sqm = getattr(context, "area_sqm", None) or 100.0
         count = len(active_tracks)
         density = count / area_sqm if area_sqm > 0 else 0.0
@@ -640,7 +658,15 @@ class DensityAnalyzer:
             self.density_history[zone_id] = []
         
         history = self.density_history[zone_id]
-        history.append((timestamp, avg_density, count))
+        ts = float(timestamp) if (timestamp is not None and np.isfinite(timestamp)) else time.time()
+        dens = float(avg_density) if (avg_density is not None and np.isfinite(avg_density)) else 0.0
+        cnt = int(count) if (count is not None and np.isfinite(count)) else 0
+
+        if history and ts < history[-1][0]:
+            # Reset on video rewind / loop
+            history.clear()
+
+        history.append((ts, dens, cnt))
         if len(history) > 60:
             history.pop(0)
         
@@ -649,17 +675,28 @@ class DensityAnalyzer:
             count_rate_ppm = 0.0
         else:
             oldest_time, oldest_density, oldest_count = history[0]
-            dt = timestamp - oldest_time
-            if dt > 0.01:
-                rate_per_min = ((avg_density - oldest_density) / dt) * 60.0
-                count_rate_ppm = ((count - oldest_count) / dt) * 60.0
+            dt = ts - oldest_time
+            if dt > 0.05:
+                rate_per_min = ((dens - oldest_density) / dt) * 60.0
+                count_rate_ppm = ((cnt - oldest_count) / dt) * 60.0
             else:
                 rate_per_min = 0.0
                 count_rate_ppm = 0.0
         
-        horizon = getattr(self.config, "prediction_horizon_minutes", 5.0)
-        proj_density = max(0.0, round(avg_density + (rate_per_min * horizon), 3))
-        proj_occupancy = max(0, int(round(count + (count_rate_ppm * horizon))))
+        if not np.isfinite(rate_per_min):
+            rate_per_min = 0.0
+        if not np.isfinite(count_rate_ppm):
+            count_rate_ppm = 0.0
+
+        horizon = float(getattr(self.config, "prediction_horizon_minutes", 5.0))
+        if not np.isfinite(horizon) or horizon <= 0:
+            horizon = 5.0
+        proj_density = max(0.0, dens + (rate_per_min * horizon))
+        if not np.isfinite(proj_density):
+            proj_density = dens
+        proj_density = round(proj_density, 3)
+
+        proj_occupancy = max(0, int(round(cnt + (count_rate_ppm * horizon))))
         
         if rate_per_min > 0.05:
             trend_label = "rising"
@@ -671,10 +708,10 @@ class DensityAnalyzer:
         # Lead time calculation toward warning threshold (3.0 p/m²)
         warn_threshold = 3.0
         lead_time = None
-        if avg_density >= warn_threshold:
+        if dens >= warn_threshold:
             lead_time = 0.0
-        elif rate_per_min > 0:
-            needed = warn_threshold - avg_density
+        elif rate_per_min > 0.01:
+            needed = warn_threshold - dens
             minutes = needed / rate_per_min
             if 0 < minutes <= horizon:
                 lead_time = round(minutes, 1)
@@ -689,25 +726,33 @@ class DensityAnalyzer:
         }
 
     def _create_grid(self, context: AnalyticsContext) -> dict:
-        polygon = np.array(context.zone_polygon)
-        min_x, min_y = np.min(polygon[:, 0]), np.min(polygon[:, 1])
-        max_x, max_y = np.max(polygon[:, 0]), np.max(polygon[:, 1])
-        
-        width_m = max_x - min_x
-        height_m = max_y - min_y
-        
-        grid_width = max(1, int(width_m / self.config.density_grid_size))
-        grid_height = max(1, int(height_m / self.config.density_grid_size))
-        
-        return {
-            "min_x": min_x,
-            "min_y": min_y,
-            "max_x": max_x,
-            "max_y": max_y,
-            "width": grid_width,
-            "height": grid_height,
-            "cell_size": self.config.density_grid_size,
-        }
+        if context.zone_polygon is None or len(context.zone_polygon) < 3:
+            return {"min_x": 0.0, "min_y": 0.0, "max_x": 100.0, "max_y": 100.0, "width": 1, "height": 1, "cell_size": 1.0}
+        try:
+            polygon = np.array(context.zone_polygon, dtype=np.float32)
+            if polygon.ndim != 2 or polygon.shape[0] < 3 or polygon.shape[1] < 2:
+                return {"min_x": 0.0, "min_y": 0.0, "max_x": 100.0, "max_y": 100.0, "width": 1, "height": 1, "cell_size": 1.0}
+            min_x, min_y = float(np.min(polygon[:, 0])), float(np.min(polygon[:, 1]))
+            max_x, max_y = float(np.max(polygon[:, 0])), float(np.max(polygon[:, 1]))
+            
+            width_m = max(1.0, max_x - min_x)
+            height_m = max(1.0, max_y - min_y)
+            cell_size = max(0.1, float(getattr(self.config, "density_grid_size", 1.0)))
+            
+            grid_width = max(1, int(width_m / cell_size))
+            grid_height = max(1, int(height_m / cell_size))
+            
+            return {
+                "min_x": min_x,
+                "min_y": min_y,
+                "max_x": max_x,
+                "max_y": max_y,
+                "width": grid_width,
+                "height": grid_height,
+                "cell_size": cell_size,
+            }
+        except Exception:
+            return {"min_x": 0.0, "min_y": 0.0, "max_x": 100.0, "max_y": 100.0, "width": 1, "height": 1, "cell_size": 1.0}
 
     def _map_tracks_to_grid(self, tracks: List, grid: dict, context: AnalyticsContext) -> np.ndarray:
         density_grid = np.zeros((grid["height"], grid["width"]))
@@ -717,23 +762,48 @@ class DensityAnalyzer:
         else:
             H = None
         
+        cell_size = max(0.1, float(grid.get("cell_size", 1.0)))
+
         for track in tracks:
-            if track.state != "active":
+            if getattr(track, "state", "active") not in ("active", "validated"):
                 continue
             
-            centroid = np.array(track.centroid)
+            if hasattr(track, "centroid") and track.centroid is not None:
+                c = track.centroid
+            elif hasattr(track, "foot_xy") and track.foot_xy is not None:
+                c = track.foot_xy
+            elif hasattr(track, "center_xy") and track.center_xy is not None:
+                c = track.center_xy
+            else:
+                continue
+
+            try:
+                centroid = np.array([float(c[0]), float(c[1])])
+                if not (np.isfinite(centroid[0]) and np.isfinite(centroid[1])):
+                    continue
+            except Exception:
+                continue
+
             if H is not None:
-                centroid_h = np.array([centroid[0], centroid[1], 1.0])
-                mapped = H @ centroid_h
-                centroid = np.array([mapped[0] / mapped[2], mapped[1] / mapped[2]])
+                try:
+                    centroid_h = np.array([centroid[0], centroid[1], 1.0])
+                    mapped = H @ centroid_h
+                    if abs(mapped[2]) > 1e-6:
+                        centroid = np.array([mapped[0] / mapped[2], mapped[1] / mapped[2]])
+                except Exception:
+                    pass
             
-            col = int((centroid[0] - grid["min_x"]) / grid["cell_size"])
-            row = int((centroid[1] - grid["min_y"]) / grid["cell_size"])
+            col = int((centroid[0] - grid["min_x"]) / cell_size)
+            row = int((centroid[1] - grid["min_y"]) / cell_size)
             
             if 0 <= row < grid["height"] and 0 <= col < grid["width"]:
                 density_grid[row, col] += 1
         
         return density_grid
+
+    def reset(self):
+        """Reset internal density rolling history."""
+        self.density_history.clear()
 
 
 class OccupancyAnalyzer:
@@ -748,14 +818,17 @@ class OccupancyAnalyzer:
         zone_id: str,
         projected_count_5min: Optional[int] = None,
     ) -> OccupancyResult:
-        if capacity <= 0:
+        cnt = max(0, int(count)) if (count is not None and np.isfinite(count)) else 0
+        cap = max(0, int(capacity)) if (capacity is not None and np.isfinite(capacity)) else 0
+
+        if cap <= 0:
             occupancy_ratio = 0.0
             headroom = 0
             headroom_ratio = 0.0
         else:
-            occupancy_ratio = count / capacity
-            headroom = max(0, capacity - count)
-            headroom_ratio = max(0.0, float(headroom) / float(capacity))
+            occupancy_ratio = cnt / float(cap)
+            headroom = max(0, cap - cnt)
+            headroom_ratio = max(0.0, float(headroom) / float(cap))
         
         if occupancy_ratio >= self.config.occupancy_critical_threshold:
             status = "critical"
@@ -770,9 +843,9 @@ class OccupancyAnalyzer:
         return OccupancyResult(
             zone_id=zone_id,
             timestamp=timestamp,
-            capacity=capacity,
-            current_count=count,
-            occupancy_ratio=occupancy_ratio,
+            capacity=cap,
+            current_count=cnt,
+            occupancy_ratio=round(occupancy_ratio, 4),
             status=status,
             headroom=headroom,
             headroom_ratio=round(headroom_ratio, 4),
@@ -780,6 +853,10 @@ class OccupancyAnalyzer:
             risk_score=round(risk_score, 2),
             normalized_score=round(normalized_score, 4),
         )
+
+    def reset(self):
+        """Reset occupancy analyzer states."""
+        pass
 
 
 class MovementAnalyzer:
@@ -791,21 +868,28 @@ class MovementAnalyzer:
 
     def analyze(self, tracks: List, context: AnalyticsContext, frame_rate: float = 30.0) -> MovementResult:
         movements = []
+        fps = max(1.0, float(frame_rate)) if (frame_rate and np.isfinite(frame_rate)) else 30.0
         
         for track in tracks:
-            if getattr(track, "state", "active") != "active":
+            if getattr(track, "state", "active") not in ("active", "validated"):
                 continue
             
+            track_id = getattr(track, "track_id", None)
+            if track_id is None and isinstance(track, dict):
+                track_id = track.get("track_id")
+            if track_id is None:
+                continue
+
             centroid_hist = getattr(track, "centroid_history", [])
             if len(centroid_hist) >= 2:
                 if hasattr(track, "get_velocity"):
-                    velocity = track.get_velocity(frame_rate)
-                    speed = track.get_speed(frame_rate)
-                    direction = track.get_direction(frame_rate)
+                    velocity = track.get_velocity(fps)
+                    speed = track.get_speed(fps)
+                    direction = track.get_direction(fps)
                 else:
                     prev = np.array(centroid_hist[-2])
                     curr = np.array(centroid_hist[-1])
-                    vel = (curr - prev) * frame_rate
+                    vel = (curr - prev) * fps
                     velocity = vel.tolist()
                     speed = float(np.linalg.norm(vel))
                     direction = float(np.arctan2(vel[1], vel[0])) if (vel[0] != 0 or vel[1] != 0) else 0.0
@@ -818,26 +902,35 @@ class MovementAnalyzer:
                     direction = float(np.arctan2(velocity[1], velocity[0]))
             else:
                 continue
+
+            if not np.isfinite(speed):
+                speed = 0.0
+            if not np.isfinite(direction):
+                direction = 0.0
             
-            if track.track_id not in self.track_speeds:
-                self.track_speeds[track.track_id] = []
-            if track.track_id not in self.track_directions:
-                self.track_directions[track.track_id] = []
+            if track_id not in self.track_speeds:
+                self.track_speeds[track_id] = []
+            if track_id not in self.track_directions:
+                self.track_directions[track_id] = []
             
-            self.track_speeds[track.track_id].append(speed)
-            self.track_directions[track.track_id].append(direction)
+            self.track_speeds[track_id].append(speed)
+            self.track_directions[track_id].append(direction)
             
-            if len(self.track_speeds[track.track_id]) > 10:
-                self.track_speeds[track.track_id].pop(0)
-            if len(self.track_directions[track.track_id]) > 10:
-                self.track_directions[track.track_id].pop(0)
+            if len(self.track_speeds[track_id]) > 10:
+                self.track_speeds[track_id].pop(0)
+            if len(self.track_directions[track_id]) > 10:
+                self.track_directions[track_id].pop(0)
             
-            smoothed_speed = np.mean(self.track_speeds[track.track_id])
-            smoothed_direction = np.mean(self.track_directions[track.track_id])
+            smoothed_speed = float(np.mean(self.track_speeds[track_id]))
+            smoothed_direction = float(np.mean(self.track_directions[track_id]))
+
+            c_val = getattr(track, "centroid", getattr(track, "center_xy", [0.0, 0.0]))
+            if isinstance(c_val, tuple):
+                c_val = list(c_val)
             
             movements.append(MovementVector(
-                track_id=track.track_id,
-                centroid=track.centroid,
+                track_id=track_id,
+                centroid=c_val,
                 velocity=velocity,
                 speed=smoothed_speed,
                 direction=smoothed_direction,
@@ -845,7 +938,7 @@ class MovementAnalyzer:
         
         avg_speed = float(np.mean([m.speed for m in movements])) if movements else 0.0
         
-        directions = [m.direction for m in movements if m.speed > 0.1]
+        directions = [m.direction for m in movements if m.speed > 0.1 and np.isfinite(m.direction)]
         avg_direction = float(np.mean(directions)) if directions else None
         
         dominant_direction = self._compute_dominant_direction(movements) if movements else None
@@ -854,7 +947,7 @@ class MovementAnalyzer:
         counter_flow_index = 0.0
         crossing_flow_detected = False
         if dominant_direction is not None and movements:
-            moving_vectors = [m for m in movements if m.speed > 0.1]
+            moving_vectors = [m for m in movements if m.speed > 0.1 and np.isfinite(m.direction)]
             counter_weights = 0.0
             crossing_weights = 0.0
             total_weights = sum(m.speed for m in moving_vectors)
@@ -952,27 +1045,37 @@ class MovementAnalyzer:
         )
 
     def _compute_dominant_direction(self, movements: List[MovementVector]) -> Optional[float]:
-        if not movements:
+        valid_m = [m for m in movements if np.isfinite(m.direction) and np.isfinite(m.speed) and m.speed > 0]
+        if not valid_m:
             return None
         
-        hist, bin_edges = np.histogram(
-            [m.direction for m in movements],
-            bins=self.config.direction_bins,
-            range=(-np.pi, np.pi),
-            weights=[m.speed for m in movements],
-        )
-        
-        if np.sum(hist) == 0:
+        try:
+            hist, bin_edges = np.histogram(
+                [m.direction for m in valid_m],
+                bins=self.config.direction_bins,
+                range=(-np.pi, np.pi),
+                weights=[m.speed for m in valid_m],
+            )
+            
+            if np.sum(hist) == 0:
+                return None
+            
+            dominant_bin = np.argmax(hist)
+            return float((bin_edges[dominant_bin] + bin_edges[dominant_bin + 1]) / 2)
+        except Exception:
             return None
-        
-        dominant_bin = np.argmax(hist)
-        return float((bin_edges[dominant_bin] + bin_edges[dominant_bin + 1]) / 2)
+
+    def reset(self):
+        """Reset internal speed and direction histories."""
+        self.track_speeds.clear()
+        self.track_directions.clear()
+        self.zone_speed_history.clear()
 
 
 class FlowAnalyzer:
     def __init__(self, config: AnalyticsConfig):
         self.config = config
-        self.track_positions: dict[int, List[tuple]] = {}
+        self.track_positions: dict[int, List[dict]] = {}
         self.zone_count_history: dict[str, List[tuple]] = {}
         self.window_size = config.flow_window_seconds
 
@@ -985,49 +1088,64 @@ class FlowAnalyzer:
         exit_lines: Optional[List[dict]] = None
     ) -> FlowResult:
         current_time = context.timestamp
+        fps = max(1.0, float(frame_rate)) if (frame_rate and np.isfinite(frame_rate)) else 30.0
         
         for track in tracks:
-            if getattr(track, "state", "active") != "active":
+            if getattr(track, "state", "active") not in ("active", "validated"):
                 continue
             
-            if track.track_id not in self.track_positions:
-                # Initialize from track's centroid_history if available
-                self.track_positions[track.track_id] = []
+            track_id = getattr(track, "track_id", None)
+            if track_id is None and isinstance(track, dict):
+                track_id = track.get("track_id")
+            if track_id is None:
+                continue
+
+            c_val = getattr(track, "centroid", getattr(track, "center_xy", getattr(track, "foot_xy", None)))
+            if c_val is None:
+                continue
+
+            if track_id not in self.track_positions:
+                self.track_positions[track_id] = []
                 if hasattr(track, 'centroid_history') and track.centroid_history:
-                    # Estimate timestamps for historical positions
-                    dt = 1.0 / frame_rate
+                    dt = 1.0 / fps
                     for i, centroid in enumerate(track.centroid_history):
                         hist_time = current_time - (len(track.centroid_history) - 1 - i) * dt
-                        self.track_positions[track.track_id].append({
+                        self.track_positions[track_id].append({
                             "time": hist_time,
                             "centroid": centroid,
                         })
             
             # Add current position
-            self.track_positions[track.track_id].append({
+            self.track_positions[track_id].append({
                 "time": current_time,
-                "centroid": track.centroid,
+                "centroid": c_val,
             })
+            if len(self.track_positions[track_id]) > 60:
+                self.track_positions[track_id].pop(0)
         
         entry_flow = 0.0
         exit_flow = 0.0
         
         if entry_lines:
-            entry_flow = self._compute_line_flow(entry_lines, "entry", frame_rate)
+            entry_flow = self._compute_line_flow(entry_lines, "entry", fps)
         if exit_lines:
-            exit_flow = self._compute_line_flow(exit_lines, "exit", frame_rate)
+            exit_flow = self._compute_line_flow(exit_lines, "exit", fps)
         
         net_flow = entry_flow - exit_flow
         
         directions = []
         speeds = []
         for track in tracks:
-            if getattr(track, "state", "active") != "active" or len(getattr(track, "centroid_history", [])) < 2:
+            if getattr(track, "state", "active") not in ("active", "validated") or len(getattr(track, "centroid_history", [])) < 2:
                 continue
-            speed = track.get_speed(frame_rate)
-            if speed > 0.1:
-                speeds.append(speed)
-                directions.append(track.get_direction(frame_rate))
+            if hasattr(track, "get_speed"):
+                speed = track.get_speed(fps)
+                if speed > 0.1 and np.isfinite(speed):
+                    speeds.append(speed)
+                    if hasattr(track, "get_direction"):
+                        dir_val = track.get_direction(fps)
+                        if np.isfinite(dir_val):
+                            directions.append(dir_val)
         
         flow_rate = (entry_flow + exit_flow) / 2.0 if (entry_flow + exit_flow) > 0 else 0.0
         flow_direction = float(np.mean(directions)) if directions else None
@@ -1037,16 +1155,19 @@ class FlowAnalyzer:
         if zone_id not in self.zone_count_history:
             self.zone_count_history[zone_id] = []
         
-        active_count = len([t for t in tracks if getattr(t, "state", "active") == "active"])
-        self.zone_count_history[zone_id].append((current_time, active_count))
-        if len(self.zone_count_history[zone_id]) > 60:
-            self.zone_count_history[zone_id].pop(0)
+        active_count = len([t for t in tracks if getattr(t, "state", "active") in ("active", "validated")])
+        cnt_hist = self.zone_count_history[zone_id]
+        if cnt_hist and current_time < cnt_hist[-1][0]:
+            cnt_hist.clear()
+
+        cnt_hist.append((current_time, active_count))
+        if len(cnt_hist) > 60:
+            cnt_hist.pop(0)
 
         if (entry_flow + exit_flow) > 0:
             net_accumulation_rate_ppm = float(round(net_flow, 2))
             inflow_outflow_ratio = float(round(entry_flow / max(0.1, exit_flow), 2))
         else:
-            cnt_hist = self.zone_count_history[zone_id]
             if len(cnt_hist) >= 2:
                 t0, c0 = cnt_hist[0]
                 dt = current_time - t0
@@ -1105,6 +1226,8 @@ class FlowAnalyzer:
 
     def _compute_line_flow(self, lines: List[dict], line_type: str, frame_rate: float) -> float:
         count = 0
+        window_min = max(0.1, float(getattr(self, "window_size", 60.0)) / 60.0)
+
         for track_id, positions in self.track_positions.items():
             if len(positions) < 2:
                 continue
@@ -1121,7 +1244,7 @@ class FlowAnalyzer:
                         count += 1
                         break
         
-        return count / max(self.window_size / 60.0, 1.0)
+        return count / window_min
 
     def _line_crossed(self, p1: np.ndarray, p2: np.ndarray, line_start: np.ndarray, line_end: np.ndarray) -> bool:
         def ccw(a, b, c):
@@ -1129,6 +1252,11 @@ class FlowAnalyzer:
         
         return ccw(p1, line_start, line_end) != ccw(p2, line_start, line_end) and \
                ccw(p1, p2, line_start) != ccw(p1, p2, line_end)
+
+    def reset(self):
+        """Reset internal flow track positions and rolling count histories."""
+        self.track_positions.clear()
+        self.zone_count_history.clear()
 
 
 class BottleneckDetector:
@@ -1145,14 +1273,15 @@ class BottleneckDetector:
     ) -> BottleneckResult:
         zone_id = context.zone_id
         
-        density_score = min(density_result.max_density / 5.0, 1.0)
+        dens_val = density_result.max_density if np.isfinite(density_result.max_density) else 0.0
+        density_score = min(dens_val / 5.0, 1.0)
         
         flow_score = 0.0
-        if flow_result.flow_rate > 0:
+        if flow_result.flow_rate > 0 and np.isfinite(flow_result.flow_rate):
             flow_score = min(flow_result.flow_rate / 10.0, 1.0)
         
         movement_score = 0.0
-        if movement_result.avg_speed > 0:
+        if movement_result.avg_speed > 0 and np.isfinite(movement_result.avg_speed):
             movement_score = min(1.0 / (movement_result.avg_speed + 0.1), 1.0)
         
         bottleneck_score = (density_score * 0.5 + flow_score * 0.3 + movement_score * 0.2)
@@ -1162,11 +1291,12 @@ class BottleneckDetector:
         
         self.congestion_history[zone_id].append(bottleneck_score)
         
-        if len(self.congestion_history[zone_id]) > self.config.bottleneck_persistence_frames:
+        max_persist = max(1, getattr(self.config, "bottleneck_persistence_frames", 30))
+        if len(self.congestion_history[zone_id]) > max_persist:
             self.congestion_history[zone_id].pop(0)
         
-        avg_score = np.mean(self.congestion_history[zone_id])
-        is_bottleneck = avg_score > 0.5 and len(self.congestion_history[zone_id]) >= self.config.bottleneck_persistence_frames // 2
+        avg_score = float(np.mean(self.congestion_history[zone_id]))
+        is_bottleneck = avg_score > 0.5 and len(self.congestion_history[zone_id]) >= max_persist // 2
         
         if avg_score < 0.2:
             congestion_level = "none"
@@ -1180,15 +1310,19 @@ class BottleneckDetector:
             congestion_level = "critical"
         
         affected_area = None
-        if is_bottleneck and density_result.grid.grid_data:
-            grid = np.array(density_result.grid.grid_data)
-            max_idx = np.unravel_index(np.argmax(grid), grid.shape)
-            affected_area = [float(max_idx[1]), float(max_idx[0])]
+        if is_bottleneck and density_result.grid is not None and getattr(density_result.grid, "grid_data", None):
+            try:
+                grid = np.array(density_result.grid.grid_data)
+                if grid.size > 0:
+                    max_idx = np.unravel_index(np.argmax(grid), grid.shape)
+                    affected_area = [float(max_idx[1]), float(max_idx[0])]
+            except Exception:
+                affected_area = None
 
         # Advance 5-minute lead predictive bottleneck projection
-        proj_dens = getattr(density_result, "projected_density_5min", 0.0)
-        vel_drop = getattr(movement_result, "velocity_drop_ratio", 0.0)
-        net_flow_acc = getattr(flow_result, "net_accumulation_rate_ppm", 0.0)
+        proj_dens = getattr(density_result, "projected_density_5min", 0.0) or 0.0
+        vel_drop = getattr(movement_result, "velocity_drop_ratio", 0.0) or 0.0
+        net_flow_acc = getattr(flow_result, "net_accumulation_rate_ppm", 0.0) or 0.0
         lead_time = getattr(density_result, "lead_time_to_critical_min", None)
 
         projected_bottleneck_5min = bool(
@@ -1198,7 +1332,7 @@ class BottleneckDetector:
         )
         early_warning_lead_min = lead_time if lead_time is not None else (4.5 if projected_bottleneck_5min else None)
 
-        stagnation_ratio = getattr(movement_result, "stagnation_ratio", 0.0)
+        stagnation_ratio = getattr(movement_result, "stagnation_ratio", 0.0) or 0.0
         stagnation_overlap = bool(
             density_result.max_density >= 2.5 and stagnation_ratio >= 0.40
         )
@@ -1221,3 +1355,7 @@ class BottleneckDetector:
             risk_score=bottleneck_risk_score,
             normalized_score=normalized_bottleneck,
         )
+
+    def reset(self):
+        """Reset internal congestion history."""
+        self.congestion_history.clear()

@@ -1,3 +1,13 @@
+import sys
+from pathlib import Path
+
+# Ensure project and sentinel roots are always on sys.path
+_ws_root = Path(__file__).resolve().parent.parent.parent
+_st_root = _ws_root / "sentinel"
+for _p_dir in [str(_ws_root), str(_st_root)]:
+    if _p_dir not in sys.path:
+        sys.path.insert(0, _p_dir)
+
 """Digital Map & Spatial Geospatial Overview Page for SENTINEL Dashboard.
 
 Provides high-speed interactive Folium mapping with graceful offline fallback
@@ -6,6 +16,14 @@ and zero-latency Plotly vector graphics optimized for low-RAM Windows CPU enviro
 
 import math
 from typing import Dict, Any, List, Optional, Tuple
+import re
+
+def clean_html(html_str: str) -> str:
+    if not html_str:
+        return ""
+    s = re.sub(r"<!--.*?-->", "", html_str, flags=re.DOTALL)
+    return "\n".join(line.strip() for line in s.splitlines() if line.strip())
+
 import streamlit as st
 import streamlit.components.v1 as components
 import plotly.graph_objects as go
@@ -25,12 +43,20 @@ try:
         get_state_presentation,
     )
 except ImportError:
-    from risk.rules import (
-        filter_items_by_state,
-        summarize_state_counts,
-        format_state_pill_html,
-        get_state_presentation,
-    )
+    try:
+        from sentinel.app.risk.rules import (
+            filter_items_by_state,
+            summarize_state_counts,
+            format_state_pill_html,
+            get_state_presentation,
+        )
+    except ImportError:
+        from risk.rules import (
+            filter_items_by_state,
+            summarize_state_counts,
+            format_state_pill_html,
+            get_state_presentation,
+        )
 
 
 # -----------------------------------------------------------------------------
@@ -319,7 +345,7 @@ def get_cached_vector_map_figure(
     )
     zones_list = [dict(z) for z in zones_tuple]
     flows_list = [dict(f) for f in flows_tuple]
-    return renderer.render_plotly_vector_map(
+    fig = renderer.render_plotly_vector_map(
         zones=zones_list,
         drone_lat=lat,
         drone_lon=lon,
@@ -328,6 +354,22 @@ def get_cached_vector_map_figure(
         crowd_flows=flows_list,
         height=530,
     )
+    fig.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#F8FAFC",
+        font=dict(color="#0F172A", family="system-ui, sans-serif"),
+        legend=dict(
+            bgcolor="rgba(255, 255, 255, 0.95)",
+            bordercolor="rgba(203, 213, 225, 0.8)",
+        ),
+        xaxis=dict(
+            gridcolor="rgba(203, 213, 225, 0.5)",
+        ),
+        yaxis=dict(
+            gridcolor="rgba(203, 213, 225, 0.5)",
+        ),
+    )
+    return fig
 
 
 def serialize_for_cache(data: List[Dict[str, Any]]) -> Tuple:
@@ -341,7 +383,27 @@ def serialize_for_cache(data: List[Dict[str, Any]]) -> Tuple:
 def render_digital_map_page(render_header_bar_fn=None):
     """Render the complete GPS & Digital Map Page."""
     # 1. Page Header Bar
-    if render_header_bar_fn:
+    try:
+        from dashboard.components.widgets import render_page_hero
+    except ImportError:
+        try:
+            from sentinel.dashboard.components.widgets import render_page_hero
+        except ImportError:
+            render_page_hero = None
+
+    if render_page_hero:
+        st.markdown(
+            render_page_hero(
+                badge="Geospatial Topology",
+                title="Geospatial Map & Calibrated Topology",
+                subtitle="Ground-Plane Calibrated Boundaries, Ingress/Egress Corridors & Real-Time Drone Position Anchors",
+                status_text="RTK GPS SYNCED (±0.02m)",
+                status_type="safe",
+                image_url="crowd_overview.jpg",
+            ),
+            unsafe_allow_html=True,
+        )
+    elif render_header_bar_fn:
         st.markdown(
             render_header_bar_fn(
                 title="🗺️ Digital Map & Spatial Geospatial Overview",
@@ -394,8 +456,28 @@ def render_digital_map_page(render_header_bar_fn=None):
             venue_zoom = st.number_input("Map Zoom Level", value=18, min_value=14, max_value=20, key="dm_cust_zoom")
         venue_radius = 150.0
         venue_heading = 45.0
-        zones_data = VENUE_PRESETS["Bengaluru Kanteerava Arena"]["zones"]
-        flows_data = VENUE_PRESETS["Bengaluru Kanteerava Arena"]["flows"]
+        # Shift preset zones to center around custom GPS anchor
+        base_zones = VENUE_PRESETS["Bengaluru Kanteerava Arena"]["zones"]
+        base_flows = VENUE_PRESETS["Bengaluru Kanteerava Arena"]["flows"]
+        delta_lat = venue_lat - 12.9716
+        delta_lon = venue_lon - 77.5946
+        shifted_zones = []
+        for z in base_zones:
+            z_c = dict(z)
+            if "gps_polygon" in z_c:
+                z_c["gps_polygon"] = [(p[0] + delta_lat, p[1] + delta_lon) for p in z_c["gps_polygon"]]
+            shifted_zones.append(z_c)
+        zones_data = shifted_zones
+        shifted_flows = []
+        for f in base_flows:
+            f_c = dict(f)
+            if "start_lat" in f_c and "end_lat" in f_c:
+                f_c["start_lat"] += delta_lat
+                f_c["start_lon"] += delta_lon
+                f_c["end_lat"] += delta_lat
+                f_c["end_lon"] += delta_lon
+            shifted_flows.append(f_c)
+        flows_data = shifted_flows
     else:
         v_info = VENUE_PRESETS[selected_venue]
         venue_lat = v_info["lat"]
@@ -509,12 +591,12 @@ def render_digital_map_page(render_header_bar_fn=None):
         # Quick Live Telemetry Strip under Map
         st.markdown(
             f"""
-            <div style="background-color: #E8F3EC; border: 1px solid #234734; border-radius: 8px;
-                        padding: 8px 14px; font-size: 0.85rem; color: #14281D; display: flex;
-                        justify-content: space-between; align-items: center; flex-wrap: wrap;">
+            <div style="background: linear-gradient(135deg, rgba(255, 255, 255, 0.95) 0%, rgba(248, 250, 252, 0.95) 100%); border: 1px solid rgba(5, 150, 105, 0.3); border-radius: 8px;
+                        padding: 8px 14px; font-size: 0.85rem; color: #0F172A; display: flex;
+                        justify-content: space-between; align-items: center; flex-wrap: wrap; box-shadow: 0 2px 10px rgba(15,23,42,0.06);">
                 <div>📍 <b>Anchor:</b> {venue_lat:.5f}°N, {venue_lon:.5f}°E &nbsp;|&nbsp; <b>Zoom:</b> {venue_zoom}x</div>
                 <div>🛰️ <b>Drone AGL:</b> {venue_alt:.1f}m &nbsp;|&nbsp; <b>Heading:</b> {drone_heading:.0f}° &nbsp;|&nbsp; <b>Gimbal:</b> -90.0°</div>
-                <div>📡 <b>RTK Status:</b> <span style="color: #2E7D32; font-weight: 700;">FIXED (19 Sats)</span></div>
+                <div>📡 <b>RTK Status:</b> <span style="color: #059669; font-weight: 700;">FIXED (19 Sats)</span></div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -523,7 +605,7 @@ def render_digital_map_page(render_header_bar_fn=None):
     with col_info:
         # Layer Control
         st.markdown(
-            '<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.10rem;">🛰️ Geospatial Layers</h3>',
+            '<h3 style="margin: 0 0 10px 0; color: #0F172A; font-weight: 700; font-size: 1.10rem;">🛰️ Geospatial Layers</h3>',
             unsafe_allow_html=True,
         )
         with st.container(border=True):
@@ -537,7 +619,7 @@ def render_digital_map_page(render_header_bar_fn=None):
 
         # Live Calibrated Zones Summary
         st.markdown(
-            f'<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.10rem;">📍 Calibrated Zones ({len(display_zones)} shown)</h3>',
+            f'<h3 style="margin: 0 0 10px 0; color: #0F172A; font-weight: 700; font-size: 1.10rem;">📍 Calibrated Zones ({len(display_zones)} shown)</h3>',
             unsafe_allow_html=True,
         )
         with st.container(border=True):
@@ -553,16 +635,16 @@ def render_digital_map_page(render_header_bar_fn=None):
                     op_info = ""
                     if op_inc and str(getattr(op_inc, "status", "")) not in ["OPEN", "RESOLVED", "IncidentLifecycleStatus.OPEN", "IncidentLifecycleStatus.RESOLVED"]:
                         st_val = op_inc.status.value if hasattr(op_inc.status, "value") else str(op_inc.status)
-                        op_info = f"<div style='font-size:0.75rem; color:#0288D1; font-weight:600; margin-top:2px;'>🛡️ Operator: {st_val} ({op_inc.assigned_team or 'Active'})</div>"
+                        op_info = f"<div style='font-size:0.75rem; color:#38BDF8; font-weight:600; margin-top:2px;'>🛡️ Operator: {st_val} ({op_inc.assigned_team or 'Active'})</div>"
 
                     st.markdown(
                         f"""
-                        <div style="border-left: 3px solid {border_c}; padding: 6px 10px; margin-bottom: 8px; background: #FFFFFF; border-radius: 4px;">
+                        <div style="border-left: 3px solid {border_c}; padding: 8px 12px; margin-bottom: 8px; background: rgba(255, 255, 255, 0.92); border-radius: 6px; border: 1px solid rgba(226, 232, 240, 0.9); box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);">
                             <div style="display: flex; justify-content: space-between; align-items: center;">
-                                <span style="font-weight: 700; font-size: 0.88rem; color: #14281D;">{z['name']}</span>
+                                <span style="font-weight: 700; font-size: 0.88rem; color: #0F172A;">{z['name']}</span>
                                 <span class="status-pill {pill_class}">{meta['icon']} {risk}</span>
                             </div>
-                            <div style="font-size: 0.80rem; color: #4B6354; margin-top: 2px;">
+                            <div style="font-size: 0.80rem; color: #475569; margin-top: 2px;">
                                 👥 {z.get('current_count', 0)} / {z.get('max_capacity', 100)} &nbsp;|&nbsp; 📐 {z.get('density_p_sqm', 0.0):.2f} p/m² &nbsp;|&nbsp; 📦 {z.get('area_sqm', 0.0):.0f} m²
                                 {op_info}
                             </div>
@@ -577,7 +659,7 @@ def render_digital_map_page(render_header_bar_fn=None):
 
         # Safety Calibration Legend
         st.markdown(
-            '<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.10rem;">🏷️ Risk Density Legend</h3>',
+            '<h3 style="margin: 0 0 10px 0; color: #0F172A; font-weight: 700; font-size: 1.10rem;">🏷️ Risk Density Legend</h3>',
             unsafe_allow_html=True,
         )
         with st.container(border=True):
@@ -587,3 +669,18 @@ def render_digital_map_page(render_header_bar_fn=None):
             st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
             st.markdown("<span class='status-pill status-critical'>CRITICAL</span> &nbsp;&gt; 3.0 people/m² (Surge risk)", unsafe_allow_html=True)
 
+if __name__ == "__main__":
+    try:
+        st.set_page_config(
+            page_title="SENTINEL - Crowd Safety Command Center",
+            page_icon="🌿",
+            layout="wide",
+        )
+    except Exception:
+        pass
+    try:
+        from dashboard.components.theme import get_theme_css
+        st.markdown(get_theme_css(st.session_state.get("backdrop_photo_shade", 0.10)), unsafe_allow_html=True)
+    except Exception:
+        pass
+    render_digital_map_page()

@@ -195,11 +195,27 @@ def main():
     assert missing_det.load_model() is False
     print("  - Missing model weights: Handled cleanly without crash -> PASS")
 
-    # Empty frame test
+    # None and empty frame test (guaranteed zero crash)
+    none_res = detector.detect(None)
+    assert none_res.count == 0
+    empty_arr_res = detector.detect(np.array([]))
+    assert empty_arr_res.count == 0
+    zero_dim_res = detector.detect(np.zeros((0, 640, 3), dtype=np.uint8))
+    assert zero_dim_res.count == 0
+    print("  - None / empty array / zero-dim frame handling: 0 detections (Zero crash guarantee) -> PASS")
+
+    # Uniform frame test
     empty_frame = np.full((360, 640, 3), 128, dtype=np.uint8)
     empty_res = detector.detect(empty_frame)
     assert empty_res.count == 0
-    print("  - Empty/uniform frame: 0 false positives returned -> PASS")
+    print("  - Uniform frame: 0 false positives returned -> PASS")
+
+    # Grayscale 2D and 4-channel BGRA test
+    gray_res = detector.detect(np.full((360, 640), 128, dtype=np.uint8))
+    assert gray_res.count == 0
+    bgra_res = detector.detect(np.full((360, 640, 4), 128, dtype=np.uint8))
+    assert bgra_res.count == 0
+    print("  - Grayscale 2D and 4-channel BGRA frames: Processed cleanly without crash -> PASS")
 
     final_mem = get_memory_mb()
     print("\n" + "=" * 78)
