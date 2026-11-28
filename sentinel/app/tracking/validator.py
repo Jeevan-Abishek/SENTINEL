@@ -7,6 +7,7 @@ Ensures downstream analytics (Crowd Analytics & Risk Engine) receive verified, v
 from typing import List, Tuple, Dict, Optional
 import numpy as np
 from pydantic import BaseModel, Field
+from loguru import logger
 
 from app.tracking.models import TrackedPerson, TrackerConfig
 
@@ -19,7 +20,7 @@ class ValidationConfig(BaseModel):
     min_aspect_ratio: float = Field(default=0.15, description="Minimum w/h aspect ratio for aerial person view")
     max_aspect_ratio: float = Field(default=3.5, description="Maximum w/h aspect ratio for aerial person view")
     max_velocity_jump: float = Field(default=150.0, description="Maximum centroid displacement per frame (px)")
-    min_confidence: float = Field(default=0.30, ge=0.0, le=1.0, description="Minimum confidence for validated track")
+    min_confidence: float = Field(default=0.15, ge=0.0, le=1.0, description="Minimum confidence for validated track")
     enabled: bool = Field(default=True, description="Enable or disable second-stage validation filter")
 
 
@@ -131,6 +132,14 @@ class SecondStageValidator:
 
         total = len(validated) + len(rejected)
         val_rate = len(validated) / total if total > 0 else 1.0
+
+        if breakdown:
+            logger.debug(
+                f"[VALIDATION DIAGNOSTIC] Tracks evaluated={total}, validated={len(validated)}, "
+                f"rejected={len(rejected)}, rejection_breakdown={breakdown}"
+            )
+        else:
+            logger.debug(f"[VALIDATION DIAGNOSTIC] Tracks evaluated={total}, validated={len(validated)}, rejected=0")
 
         return ValidationReport(
             validated_tracks=validated,

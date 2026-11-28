@@ -41,6 +41,11 @@ def _load_cached_detector(model_path: str) -> YOLOPersonDetector:
         iou_threshold=0.45,
         device="cpu",
         classes=[0],
+        enable_aerial_slicing=True,
+        aerial_confidence=0.08,
+        aerial_iou_threshold=0.60,
+        aerial_tile_rows=4,
+        aerial_tile_cols=6,
     )
     detector = YOLOPersonDetector(cfg)
     detector.load_model()
@@ -71,9 +76,9 @@ def render_person_detection_page():
 
             conf = st.slider(
                 "Confidence Gating Threshold",
-                min_value=0.15,
+                min_value=0.05,
                 max_value=0.95,
-                value=current_conf,
+                value=max(0.05, min(0.95, current_conf)),
                 step=0.05,
                 key="det_page_conf_slider",
                 help="Minimum confidence required to classify an object as a person candidate.",
@@ -86,6 +91,19 @@ def render_person_detection_page():
                 step=0.05,
                 key="det_page_iou_slider",
                 help="Intersection-over-Union threshold for merging overlapping bounding boxes.",
+            )
+            aerial_slicing = st.toggle(
+                "Adaptive Aerial Slicing (Dense Nadir Crowd)",
+                value=True,
+                help="Enables sub-patch tiling (4x6 grid) with intra-tile NMS to detect small, tightly packed top-down crowd heads.",
+            )
+            aerial_iou = st.slider(
+                "Dense Crowd NMS IoU Threshold",
+                min_value=0.30,
+                max_value=0.85,
+                value=0.60,
+                step=0.05,
+                help="Higher values (0.60-0.70) prevent adjacent touching heads in dense crowds from being suppressed.",
             )
             st.session_state.detection_confidence = conf
             st.session_state.detection_iou = iou
@@ -149,6 +167,9 @@ def render_person_detection_page():
                 detector = _load_cached_detector(str(settings.resolved_yolo_model_path))
                 detector.config.confidence_threshold = conf
                 detector.config.iou_threshold = iou
+                detector.config.enable_aerial_slicing = aerial_slicing
+                detector.config.aerial_iou_threshold = aerial_iou
+                detector.config.aerial_confidence = min(conf, 0.08)
 
                 det_ctx = DetectionContext(
                     frame_number=frame_idx,
@@ -183,6 +204,16 @@ def render_person_detection_page():
                 with m4:
                     mean_conf = np.mean([d.confidence for d in det_result.detections]) if det_result.count > 0 else 0.0
                     st.metric("Mean Confidence", f"{mean_conf * 100.0:.1f}%")
+
+                raw_cnt = getattr(det_result, "raw_box_count", det_result.person_count)
+                post_nms = getattr(det_result, "post_nms_count", det_result.person_count)
+                slicing_active = getattr(det_result, "is_aerial_slicing", False)
+                st.caption(
+                    f"🔍 **Pipeline Diagnostic**: Raw Candidate Boxes: **{raw_cnt}** &bull; "
+                    f"Post-NMS Filtered Boxes: **{post_nms}** &bull; "
+                    f"Final Detected People: **{det_result.person_count}** "
+                    f"(Adaptive Aerial Slicing: **{'ACTIVE (4x6 Grid)' if slicing_active else 'OFF (Full-Frame)'}**)"
+                )
 
                 st.image(
                     annotated_rgb,

@@ -106,7 +106,12 @@ class CrowdAnalyticsEngine:
 
         # Filter tracks inside zone if zone polygon is defined
         if context.zone_polygon and len(context.zone_polygon) >= 3:
-            zone_tracks = [t for t in tracks if self._is_point_in_polygon(getattr(t, "foot_xy", getattr(t, "center_xy", (0, 0))), context.zone_polygon)]
+            zone_tracks = [
+                t for t in tracks
+                if self._is_point_in_polygon(getattr(t, "center_xy", getattr(t, "foot_xy", (0, 0))), context.zone_polygon)
+                or self._is_point_in_polygon(getattr(t, "foot_xy", getattr(t, "center_xy", (0, 0))), context.zone_polygon)
+            ]
+            logger.debug(f"[ZONE DIAGNOSTIC] Zone {context.zone_id}: {len(zone_tracks)}/{len(tracks)} tracks inside zone polygon")
         else:
             zone_tracks = tracks
 

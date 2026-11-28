@@ -198,6 +198,7 @@ class TrackerConfig:
     max_aspect_ratio: float = 3.5
     min_hits: int = 3
     max_velocity_jump: float = 150.0
+    min_confidence: float = 0.15
     validation_enabled: bool = True
     mot20: bool = False
     frame_rate: int = 30

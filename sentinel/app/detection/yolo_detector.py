@@ -236,6 +236,35 @@ class YOLODetector(BaseDetector):
             processing_time_ms = (time.perf_counter() - start_time) * 1000.0
 
             detections = self._parse_results(results[0], (h, w), context)
+            raw_boxes_total = len(results[0].boxes) if results[0].boxes is not None else 0
+            post_nms_total = len(detections)
+            is_aerial = False
+
+            # Adaptive aerial sliced inference fallback for high-altitude nadir drone views
+            # Activates when standard full-frame YOLO returns 0 person detections on small crowd heads
+            if len(detections) == 0 and getattr(self.config, "enable_aerial_slicing", True):
+                f_num = context.frame_number if context else 0
+                logger.info(
+                    f"[DETECTION DIAGNOSTIC] Frame {f_num}: Standard YOLO returned 0 person detections "
+                    f"(raw={raw_boxes_total}, conf_thresh={self.config.confidence_threshold:.2f}). "
+                    f"Engaging adaptive aerial sliced inference for small crowd heads..."
+                )
+                aerial_t0 = time.perf_counter()
+                aerial_dets, tiled_raw, tiled_post_nms = self._detect_aerial_tiled(inf_frame, context)
+                if aerial_dets:
+                    detections = aerial_dets
+                    aerial_ms = (time.perf_counter() - aerial_t0) * 1000.0
+                    processing_time_ms += aerial_ms
+                    raw_boxes_total = tiled_raw
+                    post_nms_total = tiled_post_nms
+                    is_aerial = True
+                    logger.info(
+                        f"[DETECTION DIAGNOSTIC] Frame {f_num}: Adaptive aerial sliced inference recovered "
+                        f"{len(detections)} person detections in {aerial_ms:.1f}ms! "
+                        f"(Raw tiled candidate boxes: {tiled_raw}, Post-NMS boxes: {tiled_post_nms})"
+                    )
+                else:
+                    logger.debug(f"[DETECTION DIAGNOSTIC] Frame {f_num}: Adaptive aerial sliced inference returned 0 detections.")
 
             orig_h, orig_w = context.original_frame_shape if (context.original_frame_shape and context.original_frame_shape != (0, 0)) else (h, w)
 
@@ -253,6 +282,9 @@ class YOLODetector(BaseDetector):
                 scale_y=context.scale_y,
                 pad_left=context.pad_left,
                 pad_top=context.pad_top,
+                raw_box_count=raw_boxes_total,
+                post_nms_count=post_nms_total,
+                is_aerial_slicing=is_aerial,
             )
 
         except InferenceError:
@@ -260,6 +292,141 @@ class YOLODetector(BaseDetector):
         except Exception as e:
             logger.error(f"Inference error: {e}")
             raise InferenceError(f"Detection failed: {e}")
+
+    def _detect_aerial_tiled(self, inf_frame: np.ndarray, context: Optional[DetectionContext] = None) -> Tuple[List[Detection], int, int]:
+        """
+        Executes lightweight, CPU-friendly sliced inference (SAHI-style) across aerial drone frames.
+        Magnifies small top-down heads into YOLO's receptive field to overcome standard COCO scale limitations.
+        Returns: (detections: List[Detection], raw_candidate_boxes: int, post_nms_boxes: int).
+        """
+        h, w = inf_frame.shape[:2]
+        if h <= 0 or w <= 0:
+            return [], 0, 0
+
+        # Determine optimal grid size based on aspect ratio and resolution
+        if w >= 1000:
+            nrows, ncols = 4, 6
+        else:
+            nrows = max(2, getattr(self.config, "aerial_tile_rows", 4))
+            ncols = max(2, getattr(self.config, "aerial_tile_cols", 6))
+
+        tile_h = max(32, h // nrows)
+        tile_w = max(32, w // ncols)
+        overlap = float(getattr(self.config, "aerial_overlap", 0.20))
+        overlap_y = max(4, int(tile_h * overlap))
+        overlap_x = max(4, int(tile_w * overlap))
+
+        tiles = []
+        offsets = []
+        for r in range(nrows):
+            y1 = max(0, r * tile_h - (overlap_y if r > 0 else 0))
+            y2 = min(h, (r + 1) * tile_h + (overlap_y if r < nrows - 1 else 0))
+            for c in range(ncols):
+                x1 = max(0, c * tile_w - (overlap_x if c > 0 else 0))
+                x2 = min(w, (c + 1) * tile_w + (overlap_x if c < ncols - 1 else 0))
+                tiles.append(inf_frame[y1:y2, x1:x2])
+                offsets.append((x1, y1))
+
+        if not tiles:
+            return [], 0, 0
+
+        aerial_conf = float(getattr(self.config, "aerial_confidence", 0.08))
+        aerial_iou = float(getattr(self.config, "aerial_iou_threshold", 0.60))
+        try:
+            t_results = self._model(
+                tiles,
+                conf=aerial_conf,
+                iou=aerial_iou,
+                classes=[self.config.person_class_id],
+                verbose=False,
+                device=self.config.device,
+            )
+        except Exception as e:
+            logger.warning(f"Aerial tiled inference error: {e}")
+            return [], 0, 0
+
+        all_boxes = []
+        all_scores = []
+        for (ox, oy), tr in zip(offsets, t_results):
+            if tr.boxes is not None and len(tr.boxes) > 0:
+                b = tr.boxes.xyxy.cpu().numpy()
+                s = tr.boxes.conf.cpu().numpy()
+                for box, score in zip(b, s):
+                    bw = float(box[2] - box[0])
+                    bh = float(box[3] - box[1])
+                    if bw > 2.0 and bh > 2.0:
+                        all_boxes.append([int(box[0] + ox), int(box[1] + oy), int(bw), int(bh)])
+                        all_scores.append(float(score))
+
+        raw_cnt = len(all_boxes)
+        if not all_boxes:
+            return [], 0, 0
+
+        # Global NMS to deduplicate boxes across overlapping tile boundaries
+        indices = cv2.dnn.NMSBoxes(all_boxes, all_scores, aerial_conf, aerial_iou)
+        post_nms_cnt = len(indices) if len(indices) > 0 else 0
+        if post_nms_cnt == 0:
+            return [], raw_cnt, 0
+
+        # Determine coordinate remapping if context has downscaling/padding
+        need_remapping = False
+        scale_x = 1.0
+        scale_y = 1.0
+        pad_left = 0
+        pad_top = 0
+        orig_w = w
+        orig_h = h
+
+        if context is not None:
+            if context.scale_x != 1.0 or context.scale_y != 1.0 or context.pad_left != 0 or context.pad_top != 0:
+                need_remapping = True
+                scale_x = context.scale_x
+                scale_y = context.scale_y
+                pad_left = context.pad_left
+                pad_top = context.pad_top
+                if context.original_frame_shape and context.original_frame_shape != (0, 0):
+                    orig_h, orig_w = context.original_frame_shape
+            elif context.original_frame_shape and context.original_frame_shape != (0, 0) and context.original_frame_shape != (h, w):
+                orig_h, orig_w = context.original_frame_shape
+                if w > 0 and h > 0:
+                    need_remapping = True
+                    scale_x = w / float(orig_w)
+                    scale_y = h / float(orig_h)
+
+        detections = []
+        for idx in indices.flatten():
+            bx, by, bw, bh = all_boxes[idx]
+            conf_val = float(all_scores[idx])
+            x1_raw, y1_raw = float(bx), float(by)
+            x2_raw, y2_raw = float(bx + bw), float(by + bh)
+
+            if need_remapping:
+                x1 = (x1_raw - pad_left) / max(scale_x, 1e-6)
+                y1 = (y1_raw - pad_top) / max(scale_y, 1e-6)
+                x2 = (x2_raw - pad_left) / max(scale_x, 1e-6)
+                y2 = (y2_raw - pad_top) / max(scale_y, 1e-6)
+            else:
+                x1, y1, x2, y2 = x1_raw, y1_raw, x2_raw, y2_raw
+
+            x1 = float(np.clip(x1, 0, orig_w))
+            y1 = float(np.clip(y1, 0, orig_h))
+            x2 = float(np.clip(x2, 0, orig_w))
+            y2 = float(np.clip(y2, 0, orig_h))
+
+            if x2 <= x1 or y2 <= y1:
+                continue
+
+            detections.append(
+                Detection(
+                    bbox=[x1, y1, x2, y2],
+                    confidence=conf_val,
+                    class_id=self.config.person_class_id,
+                    class_name=self.config.person_class_name,
+                    track_id=None,
+                )
+            )
+
+        return detections, raw_cnt, post_nms_cnt
 
     def _parse_results(self, result, frame_shape: tuple, context: Optional[DetectionContext] = None) -> List[Detection]:
         """Parses raw YOLO detection boxes and maps coordinates back to original frame space."""
@@ -306,11 +473,17 @@ class YOLODetector(BaseDetector):
                     scale_x = cur_w / float(orig_w)
                     scale_y = cur_h / float(orig_h)
 
+        dropped_class = 0
+        dropped_conf = 0
+        dropped_degenerate = 0
+
         for i, (box, conf, cls_id) in enumerate(zip(boxes, confidences, class_ids)):
             if cls_id != self.config.person_class_id:
+                dropped_class += 1
                 continue
 
             if conf < self.config.confidence_threshold:
+                dropped_conf += 1
                 continue
 
             b = box.tolist()
@@ -333,6 +506,7 @@ class YOLODetector(BaseDetector):
 
             # Skip degenerate boxes
             if x2 <= x1 or y2 <= y1:
+                dropped_degenerate += 1
                 continue
 
             mapped_box = [x1, y1, x2, y2]
@@ -346,6 +520,15 @@ class YOLODetector(BaseDetector):
                 track_id=None,
             )
             detections.append(detection)
+
+        if getattr(self.config, "diagnostic_logging", True):
+            f_num = context.frame_number if context else 0
+            logger.debug(
+                f"[DETECTION DIAGNOSTIC] Frame {f_num}: Parse raw boxes={num_boxes}, "
+                f"person_class_matches={num_boxes - dropped_class}, "
+                f"dropped_conf={dropped_conf} (<{self.config.confidence_threshold:.2f}), "
+                f"dropped_degenerate={dropped_degenerate}, output_detections={len(detections)}"
+            )
 
         return detections
 

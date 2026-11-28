@@ -78,6 +78,9 @@ class DetectionResult(BaseModel):
     scale_y: float = 1.0
     pad_left: int = 0
     pad_top: int = 0
+    raw_box_count: int = 0
+    post_nms_count: int = 0
+    is_aerial_slicing: bool = False
 
     @property
     def count(self) -> int:
@@ -151,5 +154,12 @@ class DetectorConfig(BaseModel):
     classes: list[int] = Field(default_factory=lambda: [0])
     input_width: int = 640
     input_height: int = 640
+    enable_aerial_slicing: bool = False
+    aerial_confidence: float = 0.08
+    aerial_iou_threshold: float = 0.60
+    aerial_tile_rows: int = 4
+    aerial_tile_cols: int = 6
+    aerial_overlap: float = 0.20
+    diagnostic_logging: bool = True
 
     model_config = ConfigDict(arbitrary_types_allowed=True)

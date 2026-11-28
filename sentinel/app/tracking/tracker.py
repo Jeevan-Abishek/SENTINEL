@@ -1,6 +1,7 @@
 import time
 import numpy as np
 from typing import List, Optional, Tuple, Any
+from loguru import logger
 
 from app.tracking.models import (
     Track,
@@ -25,6 +26,9 @@ class Tracker:
     def __init__(self, config: Optional[TrackerConfig] = None):
         self.config = config or TrackerConfig()
         self.bytetracker = create_tracker(self.config)
+        min_conf = getattr(self.config, "min_confidence", None)
+        if min_conf is None:
+            min_conf = min(0.15, getattr(self.config, "track_thresh", 0.15))
         self.validator = SecondStageValidator(
             ValidationConfig(
                 min_hits=getattr(self.config, "min_hits", 3),
@@ -33,6 +37,7 @@ class Tracker:
                 min_aspect_ratio=getattr(self.config, "min_aspect_ratio", 0.15),
                 max_aspect_ratio=getattr(self.config, "max_aspect_ratio", 3.5),
                 max_velocity_jump=getattr(self.config, "max_velocity_jump", 150.0),
+                min_confidence=min_conf,
                 enabled=getattr(self.config, "validation_enabled", True),
             )
         )
@@ -93,6 +98,14 @@ class Tracker:
 
         # Apply Second-Stage Scanning & Validation
         val_report: ValidationReport = self.validator.validate_tracks(tracks)
+
+        f_num = getattr(context, "frame_number", 0)
+        logger.debug(
+            f"[TRACKING DIAGNOSTIC] Frame {f_num}: Dets={len(detection_result.detections)}, "
+            f"Active tracks={len(tracks)}, Validated={len(val_report.validated_tracks)}, "
+            f"Rejected={val_report.rejected_count}"
+            f"{f' (Rejection breakdown: {val_report.rejection_breakdown})' if val_report.rejection_breakdown else ''}"
+        )
 
         # Appearance Re-ID Identity Matching (if enabled)
         if self.reid.enabled:

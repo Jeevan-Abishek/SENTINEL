@@ -95,4 +95,38 @@ class TestYOLODetectionRealWeights:
         assert result.image_height == 480
         assert result.processing_time_ms >= 0
 
+    def test_adaptive_aerial_slicing(self):
+        """Verify adaptive aerial sliced inference engages when enabled."""
+        config = DetectorConfig(
+            model_path="data/models/yolov8n.pt",
+            confidence_threshold=0.5,
+            enable_aerial_slicing=True,
+            aerial_confidence=0.08,
+            aerial_iou_threshold=0.60,
+            aerial_tile_rows=4,
+            aerial_tile_cols=6,
+            device="cpu",
+            classes=[0],
+        )
+        detector = YOLODetector(config)
+        assert detector.load_model() is True
+
+        # Draw a synthetic humanoid figure that full-frame YOLO misses at conf=0.5
+        frame = np.full((480, 640, 3), 200, dtype=np.uint8)
+        cv2.circle(frame, (320, 180), 30, (30, 30, 30), -1)
+        cv2.rectangle(frame, (280, 210), (360, 340), (40, 40, 180), -1)
+        cv2.rectangle(frame, (290, 340), (320, 440), (20, 20, 20), -1)
+        cv2.rectangle(frame, (330, 340), (360, 440), (20, 20, 20), -1)
+
+        ctx = DetectionContext(frame_number=10, timestamp=0.33, original_frame_shape=(480, 640))
+        result = detector.detect(frame, ctx)
+
+        assert isinstance(result, DetectionResult)
+        assert result.is_aerial_slicing is True
+        assert result.raw_box_count > 0
+        assert result.post_nms_count > 0
+        assert len(result.detections) == result.post_nms_count
+        assert all(d.class_id == 0 for d in result.detections)
+
+
 

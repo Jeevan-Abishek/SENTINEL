@@ -7,6 +7,7 @@ import sys
 import os
 import time
 import json
+import re
 import base64
 import textwrap
 from pathlib import Path
@@ -47,8 +48,11 @@ import socket
 from urllib.parse import urlparse
 from typing import Tuple, Optional, Dict, Any
 def clean_html(html_str: str) -> str:
-    """Strip leading indentation from multi-line HTML strings so Streamlit markdown doesn't treat them as code blocks."""
-    return textwrap.dedent(html_str).strip()
+    """Strip leading indentation and comments from multi-line HTML strings so Streamlit markdown doesn't treat them as code blocks."""
+    if not html_str:
+        return ""
+    s = re.sub(r"<!--.*?-->", "", html_str, flags=re.DOTALL)
+    return "\n".join(line.strip() for line in s.splitlines() if line.strip())
 
 
 from config import settings
@@ -1064,6 +1068,11 @@ def get_cached_yolo_detector(model_path: str, conf: float = 0.35, iou: float = 0
         device="cpu",
         half_precision=False,
         classes=[0],
+        enable_aerial_slicing=True,
+        aerial_confidence=min(float(conf), 0.08),
+        aerial_iou_threshold=0.60,
+        aerial_tile_rows=4,
+        aerial_tile_cols=6,
     )
     det = YOLOPersonDetector(cfg)
     det.load_model()
@@ -1567,7 +1576,7 @@ def process_and_cache_frame(
     video_path: str,
     frame_num: int,
     model_path: str,
-    conf: float = 0.50,
+    conf: float = 0.35,
     iou: float = 0.45,
     target_width: int = 640,
 ):
@@ -1664,7 +1673,7 @@ def run_cached_tracking_analysis(
     video_path: str,
     start_frame: int,
     model_path: str,
-    conf: float = 0.50,
+    conf: float = 0.35,
     iou: float = 0.45,
     step: int = 3,
     num_steps: int = 10,
@@ -1704,7 +1713,7 @@ def run_cached_tracking_analysis(
     detector = get_cached_yolo_detector(model_path, conf=conf, iou=iou)
     tracker_cfg = TrackerConfig(
         tracker_type="bytetrack",
-        track_thresh=conf,
+        track_thresh=min(float(conf), 0.20),
         track_buffer=int(track_buffer),
         match_thresh=float(match_threshold),
         min_box_area=float(min_box_area),
@@ -1829,6 +1838,8 @@ def run_cached_tracking_analysis(
 
             counts_over_time.append({
                 "Frame": target_f,
+                "Raw Boxes": getattr(dets, "raw_box_count", len(dets.detections)),
+                "Post-NMS Boxes": getattr(dets, "post_nms_count", len(dets.detections)),
                 "Detected People": len(dets.detections),
                 "Active Tracks": report.total_active_count,
                 "Validated Tracks": report.total_validated_count,
@@ -3066,7 +3077,7 @@ def render_live_monitoring():
             annotated_rgb, num_detected, proc_time_ms, live_err = fetch_live_stream_frame(
                 rtsp_url=st.session_state.rtsp_url,
                 model_path=str(settings.resolved_yolo_model_path),
-                conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.50))),
+                conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.35))),
                 iou=float(st.session_state.get("detection_iou", getattr(settings, "default_iou_threshold", 0.45))),
                 target_width=int(st.session_state.get("rtsp_resolution_cap", 640)),
                 transport=st.session_state.get("rtsp_transport", "tcp").lower(),
@@ -3101,7 +3112,7 @@ def render_live_monitoring():
             annotated_rgb, num_detected, proc_time_ms, live_err = fetch_live_stream_frame(
                 rtsp_url=str(st.session_state.get("webcam_index", 0)),
                 model_path=str(settings.resolved_yolo_model_path),
-                conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.50))),
+                conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.35))),
                 iou=float(st.session_state.get("detection_iou", getattr(settings, "default_iou_threshold", 0.45))),
                 target_width=int(st.session_state.get("rtsp_resolution_cap", 640)),
                 enable_clahe=bool(st.session_state.get("clahe_low_light", False)),
@@ -3213,7 +3224,7 @@ def render_live_monitoring():
                 video_path=video_path,
                 frame_num=curr_pos,
                 model_path=str(settings.resolved_yolo_model_path),
-                conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.50))),
+                conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.35))),
                 iou=float(st.session_state.get("detection_iou", getattr(settings, "default_iou_threshold", 0.45))),
                 target_width=int(st.session_state.get("rtsp_resolution_cap", 640)),
             )
@@ -3282,7 +3293,7 @@ def render_live_monitoring():
                     video_path=video_path,
                     start_frame=curr_pos,
                     model_path=str(settings.resolved_yolo_model_path),
-                    conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.50))),
+                    conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.35))),
                     iou=float(st.session_state.get("detection_iou", getattr(settings, "default_iou_threshold", 0.45))),
                     step=max(1, int(st.session_state.get("rtsp_frame_skip", 2) or 2) + 1),
                     num_steps=10,
@@ -3342,13 +3353,15 @@ def render_live_monitoring():
                 if "Validated Tracks" in df_counts.columns:
                     latest_val = df_counts["Validated Tracks"].iloc[-1]
                     latest_act = df_counts["Active Tracks"].iloc[-1]
+                    latest_raw = df_counts["Raw Boxes"].iloc[-1] if "Raw Boxes" in df_counts.columns else latest_act
+                    latest_nms = df_counts["Post-NMS Boxes"].iloc[-1] if "Post-NMS Boxes" in df_counts.columns else latest_act
                     latest_rej = df_counts["Rejected Candidates"].iloc[-1] if "Rejected Candidates" in df_counts.columns else 0
                     latest_reid = df_counts["Re-ID Matches"].iloc[-1] if "Re-ID Matches" in df_counts.columns else 0
                     latest_ent = df_counts["Total Entries"].iloc[-1] if "Total Entries" in df_counts.columns else 0
                     latest_ex = df_counts["Total Exits"].iloc[-1] if "Total Exits" in df_counts.columns else 0
                     reid_txt = f" &bull; 🧬 **{latest_reid}** Re-ID Identity Stitches" if st.session_state.get("reid_enabled", settings.reid_enabled) else ""
                     flow_txt = f" &bull; 🚪 **{latest_ent}** In / **{latest_ex}** Out" if (latest_ent > 0 or latest_ex > 0) else ""
-                    st.caption(f"🎯 **People Count & Tracking**: **{latest_val}** Validated Tracks &bull; **{latest_act}** Active Tracks &bull; **{latest_rej}** Noise Filtered{reid_txt}{flow_txt}")
+                    st.caption(f"🎯 **People Count & Tracking**: **{latest_val}** Validated Tracks &bull; **{latest_act}** Active Tracks (Raw: **{latest_raw}** &rarr; Post-NMS: **{latest_nms}**) &bull; **{latest_rej}** Noise Filtered{reid_txt}{flow_txt}")
 
     with col2:
         st.markdown(
@@ -4772,7 +4785,7 @@ def render_settings():
                 conf = st.slider(
                     "Detection Confidence Threshold",
                     0.1, 0.9,
-                    float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.50))),
+                    float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.35))),
                     0.05,
                     help="Minimum confidence score required for YOLO person detection candidate",
                 )

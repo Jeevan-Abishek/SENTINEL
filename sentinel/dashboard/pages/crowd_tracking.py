@@ -42,6 +42,11 @@ def _load_cached_detector(model_path: str) -> YOLOPersonDetector:
         iou_threshold=0.45,
         device="cpu",
         classes=[0],
+        enable_aerial_slicing=True,
+        aerial_confidence=0.08,
+        aerial_iou_threshold=0.60,
+        aerial_tile_rows=4,
+        aerial_tile_cols=6,
     )
     detector = YOLOPersonDetector(cfg)
     detector.load_model()
@@ -59,7 +64,7 @@ def _load_cached_tracker(
 ) -> Tracker:
     """Cache Tracker instance with configured validation and Re-ID parameters."""
     cfg = TrackerConfig(
-        track_thresh=0.35,
+        track_thresh=0.20,
         match_thresh=0.80,
         min_hits=min_hits,
         min_box_area=min_box_area,
@@ -68,6 +73,7 @@ def _load_cached_tracker(
         reid_enabled=reid_enabled,
         reid_threshold=reid_threshold,
         reid_ttl_frames=90,
+        min_confidence=0.08,
     )
     tracker = Tracker(cfg)
     tracker.initialize()
@@ -107,7 +113,7 @@ def render_crowd_tracking_page():
                     "Min Box Area (px²)",
                     min_value=5.0,
                     max_value=50.0,
-                    value=15.0,
+                    value=10.0,
                     step=5.0,
                     help="Rejects tiny dust or noise bounding boxes.",
                 )
