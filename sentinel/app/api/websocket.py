@@ -115,12 +115,14 @@ def generate_live_telemetry_payload() -> Dict[str, Any]:
             "active_alerts_count": 0,
         },
         "drone_telemetry": {
-            "altitude_agl_m": 32.4,
-            "gimbal_pitch_deg": -89.0,
-            "battery_pct": 84.0,
-            "platform_state": "hovering",
-            "link_latency_ms": 42,
-            "mode": "autonomous_hover",
+            "camera_mount_height_m": 12.0,
+            "camera_tilt_deg": -35.0,
+            "altitude_agl_m": 12.0,
+            "gimbal_pitch_deg": -35.0,
+            "battery_pct": 100.0,
+            "platform_state": "active_monitoring",
+            "link_latency_ms": 28,
+            "mode": "elevated_surveillance_camera",
         },
     }
 

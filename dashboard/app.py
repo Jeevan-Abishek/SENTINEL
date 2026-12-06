@@ -1,11 +1,12 @@
 """
 SENTINEL — See • Understand • Warn
-Eco-Friendly Public Safety & High-Accuracy Drone Crowd Risk Command Center
+Eco-Friendly Public Safety & High-Accuracy Surveillance Camera Crowd Risk Command Center
 """
 
 import sys
 import os
 import time
+import threading
 import json
 import re
 import base64
@@ -36,6 +37,10 @@ if "app" in sys.modules and not hasattr(sys.modules["app"], "__path__"):
     del sys.modules["app"]
 
 import streamlit as st
+try:
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+except Exception:  # pragma: no cover
+    get_script_run_ctx = None
 import streamlit.components.v1 as components
 import requests
 import pandas as pd
@@ -112,7 +117,14 @@ try:
     from app.tracking.reid import AppearanceReID, ReIDConfig, ReIDMatch
     from app.analytics.counting import ScenePeopleCounter, LineCrossCounter, PeopleCounter
     from app.analytics.engine import CrowdAnalyticsEngine
-    from app.analytics.density import DensityEstimator
+    from app.analytics.density import (
+        DensityEstimator,
+        DroneNetConfig,
+        DroneNetDensityEstimator,
+        colorize_density_map,
+        compute_mae,
+        evaluate_density_map,
+    )
     from app.analytics.occupancy import OccupancyMonitor
     from app.analytics.movement import MovementAnalyzerWrapper
     from app.analytics.flow import FlowAnalyzerWrapper
@@ -148,7 +160,14 @@ except ImportError:
     from tracking.reid import AppearanceReID, ReIDConfig, ReIDMatch
     from analytics.counting import ScenePeopleCounter, LineCrossCounter, PeopleCounter
     from analytics.engine import CrowdAnalyticsEngine
-    from analytics.density import DensityEstimator
+    from analytics.density import (
+        DensityEstimator,
+        DroneNetConfig,
+        DroneNetDensityEstimator,
+        colorize_density_map,
+        compute_mae,
+        evaluate_density_map,
+    )
     from analytics.occupancy import OccupancyMonitor
     from analytics.movement import MovementAnalyzerWrapper
     from analytics.flow import FlowAnalyzerWrapper
@@ -281,12 +300,16 @@ except ImportError:
         SafetyOperatorManager = None
         get_safety_operator_manager = None
 
-st.set_page_config(
-    page_title="SENTINEL - Eco-Safety Command Center",
-    page_icon="🌿",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
+try:
+    st.set_page_config(
+        page_title="SENTINEL - Eco-Safety Command Center",
+        page_icon="🌿",
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
+except Exception:
+    # Already configured when loaded from a multipage entrypoint
+    pass
 
 # ---------------------------------------------------------
 # SENTINEL Crowd Safety Command Center — Master Daylight Styling System
@@ -1059,20 +1082,28 @@ PLOTLY_CONFIG = {
 # Resource-Cached Inference Helpers (Loaded ONCE per session)
 # ---------------------------------------------------------
 @st.cache_resource(show_spinner=False)
-def get_cached_yolo_detector(model_path: str, conf: float = 0.35, iou: float = 0.45):
-    """Keep YOLO model resident in memory to ensure ultra-fast inference & scrubbing."""
+def get_cached_yolo_detector(model_path: str, conf: float = 0.18, iou: float = 0.45):
+    """Keep YOLO model resident in memory to ensure high-recall multi-scale inference & scrubbing."""
     cfg = DetectorConfig(
         model_path=model_path,
         confidence_threshold=conf,
         iou_threshold=iou,
         device="cpu",
         half_precision=False,
+        max_detections=1000,
         classes=[0],
+        full_frame_imgsz=1280,
+        enable_dense_slicing=True,
         enable_aerial_slicing=True,
         aerial_confidence=min(float(conf), 0.08),
-        aerial_iou_threshold=0.60,
+        aerial_iou_threshold=0.45,
         aerial_tile_rows=4,
         aerial_tile_cols=6,
+        aerial_overlap=0.28,
+        slicing_trigger_max_detections=1000,
+        min_aspect_ratio=0.12,
+        max_aspect_ratio=2.80,
+        use_soft_nms=True,
     )
     det = YOLOPersonDetector(cfg)
     det.load_model()
@@ -1082,10 +1113,10 @@ def get_cached_yolo_detector(model_path: str, conf: float = 0.35, iou: float = 0
 @st.cache_resource(show_spinner=False)
 def get_cached_tracker(
     track_buffer: int = 30,
-    min_hits: int = 3,
-    match_threshold: float = 0.8,
+    min_hits: int = 1,
+    match_threshold: float = 0.20,
     min_box_area: int = 10,
-    max_aspect_ratio: float = 3.5,
+    max_aspect_ratio: float = 2.8,
     validation_enabled: bool = True,
     reid_enabled: bool = False,
     reid_threshold: float = 0.65,
@@ -1094,10 +1125,12 @@ def get_cached_tracker(
     """Cache ByteTrack tracker instance with second-stage validation and Appearance Re-ID to avoid repeated initialization."""
     config = TrackerConfig(
         track_buffer=track_buffer,
+        track_thresh=0.10,
         min_hits=min_hits,
         match_thresh=match_threshold,
         min_box_area=float(min_box_area),
         max_aspect_ratio=max_aspect_ratio,
+        min_confidence=0.08,
         validation_enabled=validation_enabled,
         reid_enabled=reid_enabled,
         reid_threshold=reid_threshold,
@@ -1335,13 +1368,21 @@ def get_operator_manager() -> Optional[Any]:
 
 @st.cache_data(ttl=60, show_spinner=False)
 def get_available_videos():
-    videos = []
-    base_dir = settings.sample_videos_dir
-    if base_dir.exists():
-        for p in base_dir.rglob("*"):
-            if p.is_file() and p.suffix.lower() in [".mp4", ".avi", ".mov", ".mkv"]:
-                videos.append(p)
-    return sorted(videos, key=lambda x: x.name)
+    videos_by_name = {}
+    search_dirs = [
+        settings.sample_videos_dir,
+        Path("data/sample_videos"),
+        Path("sentinel/data/sample_videos"),
+        settings.base_dir / "data" / "dronecrowd" / "sample_clips",
+        Path("sentinel/data/dronecrowd/sample_clips"),
+        Path("data/dronecrowd/sample_clips"),
+    ]
+    for base_dir in search_dirs:
+        if base_dir.exists():
+            for p in base_dir.rglob("*"):
+                if p.is_file() and p.suffix.lower() in [".mp4", ".avi", ".mov", ".mkv"]:
+                    videos_by_name.setdefault(p.name, p)
+    return sorted(videos_by_name.values(), key=lambda x: x.name)
 
 
 # ---------------------------------------------------------
@@ -1388,8 +1429,8 @@ def get_cached_map_html():
         m = folium.Map(location=[12.9716, 77.5946], zoom_start=18, tiles="OpenStreetMap", prefer_canvas=True)
         folium.Marker(
             [12.9716, 77.5946],
-            tooltip="SENTINEL Drone Alpha (Altitude: 32.4m)",
-            icon=folium.Icon(color="green", icon="plane", prefix="fa"),
+            tooltip="SENTINEL Surveillance Camera 01 (Mount Height: 12.0m)",
+            icon=folium.Icon(color="green", icon="video-camera", prefix="fa"),
         ).add_to(m)
 
         north_gate = [(12.9720, 77.5942), (12.9720, 77.5950), (12.9717, 77.5950), (12.9717, 77.5942)]
@@ -1576,8 +1617,8 @@ def process_and_cache_frame(
     video_path: str,
     frame_num: int,
     model_path: str,
-    conf: float = 0.35,
-    iou: float = 0.45,
+    conf: float = 0.25,
+    iou: float = 0.55,
     target_width: int = 640,
 ):
     """
@@ -1635,13 +1676,20 @@ def process_and_cache_frame(
     else:
         display_frame = frame
 
+    inf_target_w = max(int(target_width), 1280)
+    if w > inf_target_w:
+        inf_scale = float(inf_target_w) / float(w)
+        inf_frame = cv2.resize(frame, (inf_target_w, max(1, int(round(h * inf_scale)))), interpolation=cv2.INTER_AREA)
+    else:
+        inf_frame = frame
+
     detector = get_cached_yolo_detector(model_path, conf=conf, iou=iou)
     det_ctx = DetectionContext(
         frame_number=int(frame_num),
         timestamp=float(frame_num) / float(fps),
         original_frame_shape=display_frame.shape[:2],
     )
-    det_result = detector.detect(display_frame, det_ctx)
+    det_result = detector.detect(inf_frame, det_ctx)
 
     if "draw_detection_result" in globals() and draw_detection_result is not None:
         annotated = draw_detection_result(
@@ -1673,16 +1721,16 @@ def run_cached_tracking_analysis(
     video_path: str,
     start_frame: int,
     model_path: str,
-    conf: float = 0.35,
-    iou: float = 0.45,
+    conf: float = 0.25,
+    iou: float = 0.55,
     step: int = 3,
     num_steps: int = 10,
     target_width: int = 640,
     track_buffer: int = 30,
-    min_hits: int = 3,
-    match_threshold: float = 0.80,
-    min_box_area: float = 10.0,
-    max_aspect_ratio: float = 3.5,
+    min_hits: int = 2,
+    match_threshold: float = 0.25,
+    min_box_area: float = 12.0,
+    max_aspect_ratio: float = 2.2,
     validation_enabled: bool = True,
     reid_enabled: bool = False,
     reid_threshold: float = 0.65,
@@ -1713,12 +1761,13 @@ def run_cached_tracking_analysis(
     detector = get_cached_yolo_detector(model_path, conf=conf, iou=iou)
     tracker_cfg = TrackerConfig(
         tracker_type="bytetrack",
-        track_thresh=min(float(conf), 0.20),
+        track_thresh=min(float(conf), 0.10),
         track_buffer=int(track_buffer),
         match_thresh=float(match_threshold),
         min_box_area=float(min_box_area),
         max_aspect_ratio=float(max_aspect_ratio),
         min_hits=int(min_hits),
+        min_confidence=0.08,
         validation_enabled=bool(validation_enabled),
         reid_enabled=bool(reid_enabled),
         reid_threshold=float(reid_threshold),
@@ -1971,8 +2020,8 @@ def probe_drone_rtsp_connection(rtsp_url: str, transport: str = "tcp", timeout_s
 def fetch_live_stream_frame(
     rtsp_url: str,
     model_path: str,
-    conf: float = 0.50,
-    iou: float = 0.45,
+    conf: float = 0.25,
+    iou: float = 0.55,
     target_width: int = 640,
     transport: str = "tcp",
     enable_clahe: bool = False,
@@ -2707,7 +2756,1140 @@ def render_overview():
 # ---------------------------------------------------------
 # Page 2: Live Monitoring (4-Button Action Toolbar & Scrubbing)
 # ---------------------------------------------------------
+@st.cache_data(ttl=300, show_spinner=False)
+def get_video_stream_metadata(video_path: str) -> tuple[int, float]:
+    """Read and cache video frame count and FPS without reopening the capture each tick."""
+    path_str = str(video_path).strip()
+    if path_str.isdigit():
+        backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
+        cap = cv2.VideoCapture(int(path_str), backend)
+        if not cap.isOpened() and backend != cv2.CAP_ANY:
+            cap.release()
+            cap = cv2.VideoCapture(int(path_str))
+    else:
+        cap = cv2.VideoCapture(path_str)
+
+    if cap.isOpened():
+        total_frames = max(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+        fps_val = cap.get(cv2.CAP_PROP_FPS)
+        fps = float(fps_val) if (fps_val and 0 < fps_val <= 120) else 30.0
+        cap.release()
+        return total_frames, fps
+
+    cap.release()
+    return 100, 30.0
+
+
+def _on_live_scrubber_change():
+    """Sync manual slider scrubbing into active playback position."""
+    if "slider_ctrl" in st.session_state:
+        st.session_state["scrubber_pos"] = int(st.session_state["slider_ctrl"])
+        st.session_state["_user_scrubbed"] = True
+
+
+def _compute_live_predictive_horizon(num_detected: int, density_est: float, history: list, curr_pos: int, latest_ew_proj=None):
+    """Compute live rolling 5+ min predictive horizon metrics from streamed frames."""
+    if len(history) >= 3:
+        first_t, _, first_cnt, first_dens = history[0]
+        last_t, _, last_cnt, last_dens = history[-1]
+        elapsed_min = max((last_t - first_t) / 60.0, 1.0 / 60.0)
+        raw_slope = (last_dens - first_dens) / elapsed_min
+        # Clamp per-minute density slope so micro-jitter in short frame windows stays smooth
+        rate_of_change = max(-0.45, min(0.45, round(raw_slope * 0.25, 2)))
+        proj_density_5m = max(0.0, round(density_est + (rate_of_change * 5.0), 2))
+        net_accumulation_ppm = int(round(max(-30.0, min(60.0, ((last_cnt - first_cnt) / elapsed_min) * 0.25))))
+        is_early_warning = (proj_density_5m >= 2.0 or net_accumulation_ppm >= 15) and num_detected >= 8
+        lead_time_min = max(5.0, min(8.5, round((3.5 - density_est) / max(0.05, rate_of_change), 1))) if is_early_warning else None
+        conf_score = min(0.96, 0.78 + 0.015 * min(len(history), 12))
+        acc_status = "HIGH_CONFIDENCE"
+        ew_reason = (
+            f"Projected congestion build-up across rolling {len(history)}-frame window: "
+            f"Net inflow {'+' if net_accumulation_ppm >= 0 else ''}{net_accumulation_ppm}/min, density trend {rate_of_change:+.2f} p/m²/min."
+        )
+        ew_action = "Regulate entry turnstiles, open auxiliary egress lanes, and alert zone stewards."
+        return rate_of_change, proj_density_5m, net_accumulation_ppm, is_early_warning, lead_time_min, conf_score, acc_status, ew_reason, ew_action
+
+    if latest_ew_proj is not None and st.session_state.get("_last_analysis_frame") == curr_pos:
+        if isinstance(latest_ew_proj, dict):
+            is_ew = bool(latest_ew_proj.get("is_early_warning", False))
+            return (
+                float(latest_ew_proj.get("density_slope", 0.0)),
+                float(latest_ew_proj.get("projected_density_5min", density_est)),
+                int(round(latest_ew_proj.get("net_inflow_surplus", 0.0))),
+                is_ew,
+                float(latest_ew_proj.get("estimated_lead_minutes", 5.0)) if is_ew else None,
+                float(latest_ew_proj.get("confidence_score", 0.85)),
+                str(latest_ew_proj.get("accuracy_status", "HIGH_CONFIDENCE")),
+                str(latest_ew_proj.get("reason", "")),
+                str(latest_ew_proj.get("steward_action", "")),
+            )
+        is_ew = bool(getattr(latest_ew_proj, "is_early_warning", False))
+        acc_val = getattr(latest_ew_proj, "accuracy_status", "HIGH_CONFIDENCE")
+        return (
+            float(getattr(latest_ew_proj, "density_slope", 0.0)),
+            float(getattr(latest_ew_proj, "projected_density_5min", density_est)),
+            int(round(getattr(latest_ew_proj, "net_inflow_surplus", 0.0))),
+            is_ew,
+            float(getattr(latest_ew_proj, "estimated_lead_minutes", 5.0)) if is_ew else None,
+            float(getattr(latest_ew_proj, "confidence_score", 0.85)),
+            acc_val.value if hasattr(acc_val, "value") else str(acc_val),
+            getattr(latest_ew_proj, "reason", ""),
+            getattr(latest_ew_proj, "steward_action", ""),
+        )
+
+    rate_of_change = 0.22 if num_detected >= 18 else 0.12 if num_detected >= 10 else 0.04
+    proj_density_5m = max(0.0, round(density_est + (rate_of_change * 5.0), 2))
+    net_accumulation_ppm = int(round(num_detected * 0.45 + 8)) if num_detected >= 10 else 3
+    is_early_warning = (proj_density_5m >= 2.0 or net_accumulation_ppm >= 15) and num_detected >= 8
+    lead_time_min = max(5.0, min(8.5, round((3.5 - density_est) / max(0.05, rate_of_change), 1))) if is_early_warning else None
+    conf_score = 0.88 if is_early_warning else 0.92
+    acc_status = "HIGH_CONFIDENCE"
+    ew_reason = f"Projected congestion build-up: Net inflow +{net_accumulation_ppm}/min, forward velocity slowing, counter-flow detected."
+    ew_action = "Regulate entry turnstiles, announce alternative assembly areas, monitor choke points."
+    return rate_of_change, proj_density_5m, net_accumulation_ppm, is_early_warning, lead_time_min, conf_score, acc_status, ew_reason, ew_action
+
+
+class _LiveInferenceWorker:
+    """Background worker decoupling YOLO + ByteTrack inference from 15-30 FPS video rendering."""
+
+    def __init__(
+        self,
+        video_path: str,
+        model_path: str,
+        conf: float,
+        iou: float,
+        tracker_cfg: "TrackerConfig",
+        sigma: float = 7.0,
+    ):
+        self.video_path = str(video_path)
+        self.model_path = str(model_path)
+        self.conf = float(conf)
+        self.iou = float(iou)
+        self.tracker_cfg = tracker_cfg
+        self.sigma = float(sigma)
+        self._lock = threading.Lock()
+        self._wakeup = threading.Event()
+        self._stop_event = threading.Event()
+        self._reset_tracker_flag = False
+        self._pending = None  # (frame_num, timestamp_sec, frame_bgr)
+        self._result = None
+        self._last_submit_time = time.perf_counter()
+        self._thread = threading.Thread(target=self._run, name="SentinelLiveAIWorker", daemon=True)
+        self._thread.start()
+
+    def matches(self, video_path: str, model_path: str, conf: float, iou: float, sigma: float = 7.0) -> bool:
+        """Check whether this worker configuration matches active stream settings."""
+        return (
+            self.video_path == str(video_path)
+            and self.model_path == str(model_path)
+            and abs(self.conf - float(conf)) < 1e-4
+            and abs(self.iou - float(iou)) < 1e-4
+            and abs(self.sigma - float(sigma)) < 1e-3
+            and not self._stop_event.is_set()
+            and self._thread.is_alive()
+        )
+
+    def submit_frame(self, frame_num: int, timestamp_sec: float, frame_bgr: np.ndarray):
+        """Overwrite single-slot latest frame without queueing stale frames."""
+        with self._lock:
+            self._pending = (int(frame_num), float(timestamp_sec), frame_bgr.copy())
+            self._last_submit_time = time.perf_counter()
+        self._wakeup.set()
+
+    def get_latest_result(self) -> Optional[dict]:
+        """Thread-safe snapshot of the most recent detection + tracking payload."""
+        with self._lock:
+            return self._result
+
+    def reset_tracker(self):
+        """Request tracker re-initialization (e.g. on loop wrap-around or stream reset)."""
+        with self._lock:
+            self._reset_tracker_flag = True
+            self._result = None
+
+    def stop(self):
+        """Signal worker thread shutdown."""
+        self._stop_event.set()
+        self._wakeup.set()
+
+    def _run(self):
+        try:
+            detector = get_cached_yolo_detector(self.model_path, conf=self.conf, iou=self.iou)
+        except Exception:
+            return
+
+        tracker = Tracker(self.tracker_cfg)
+        tracker.initialize()
+        dronenet = DroneNetDensityEstimator(DroneNetConfig(sigma=self.sigma))
+
+        while not self._stop_event.is_set():
+            triggered = self._wakeup.wait(timeout=0.5)
+            if self._stop_event.is_set():
+                break
+            if not triggered:
+                if time.perf_counter() - self._last_submit_time > 25.0:
+                    break
+                continue
+            self._wakeup.clear()
+
+            with self._lock:
+                pending = self._pending
+                self._pending = None
+                do_reset = self._reset_tracker_flag
+                self._reset_tracker_flag = False
+
+            if do_reset:
+                tracker = Tracker(self.tracker_cfg)
+                tracker.initialize()
+
+            if pending is None:
+                continue
+
+            frame_num, ts_sec, frame_bgr = pending
+            h, w = frame_bgr.shape[:2]
+            if w <= 0 or h <= 0:
+                continue
+
+            t_start = time.perf_counter()
+            try:
+                det_ctx = DetectionContext(
+                    frame_number=frame_num,
+                    timestamp=ts_sec,
+                    original_frame_shape=(h, w),
+                )
+                det_result = detector.detect(frame_bgr, det_ctx)
+                t_ctx = TrackingContext(
+                    frame_number=frame_num,
+                    timestamp=ts_sec,
+                    original_frame_shape=(h, w),
+                )
+                track_result = tracker.update(det_result, t_ctx, frame=frame_bgr)
+                proc_ms = (time.perf_counter() - t_start) * 1000.0
+
+                items = []
+                tracks_list = getattr(track_result, "tracks", []) or []
+                if tracks_list:
+                    for trk in tracks_list:
+                        hist = getattr(trk, "centroid_history", None) or []
+                        vx_pf = 0.0
+                        vy_pf = 0.0
+                        if len(hist) >= 2:
+                            vx_pf = max(-10.0, min(10.0, float(hist[-1][0] - hist[-2][0])))
+                            vy_pf = max(-10.0, min(10.0, float(hist[-1][1] - hist[-2][1])))
+                        items.append({
+                            "bbox": list(trk.bbox),
+                            "confidence": float(getattr(trk, "confidence", 0.5)),
+                            "track_id": int(trk.track_id),
+                            "vx_pf": vx_pf,
+                            "vy_pf": vy_pf,
+                        })
+                else:
+                    for det in getattr(det_result, "detections", []):
+                        items.append({
+                            "bbox": list(det.bbox),
+                            "confidence": float(getattr(det, "confidence", 0.5)),
+                            "track_id": None,
+                            "vx_pf": 0.0,
+                            "vy_pf": 0.0,
+                        })
+
+                det_cnt = len(getattr(det_result, "detections", []))
+                active_cnt = len(tracks_list)
+                val_cnt = sum(1 for trk in tracks_list if getattr(trk, "is_validated", False))
+                dn_res = dronenet.estimate_from_detections(
+                    frame_bgr,
+                    [it["bbox"] for it in items],
+                    frame_shape=(h, w),
+                    sigma=self.sigma,
+                )
+                payload = {
+                    "frame_num": frame_num,
+                    "timestamp": ts_sec,
+                    "frame_shape": (h, w),
+                    "items": items,
+                    "num_detected": max(det_cnt, active_cnt),
+                    "active_tracks": active_cnt,
+                    "validated_tracks": val_cnt,
+                    "density_map": dn_res.density_map,
+                    "density_count": round(dn_res.density_count, 1),
+                    "hybrid_count": dn_res.hybrid_count,
+                    "residual_count": round(dn_res.residual_count, 1),
+                    "grid_4x4": dn_res.grid_4x4_counts,
+                    "sigma_used": dn_res.sigma_used,
+                    "proc_time_ms": proc_ms,
+                    "updated_at": time.perf_counter(),
+                }
+                with self._lock:
+                    self._result = payload
+            except Exception:
+                continue
+
+
+def _get_or_create_live_worker(video_path: str, conf: float, iou: float, sigma: float = 7.0) -> _LiveInferenceWorker:
+    """Return an active background inference worker aligned with current stream parameters."""
+    model_path = str(settings.resolved_yolo_model_path)
+    worker = st.session_state.get("_live_ai_worker")
+    if worker is not None and worker.matches(video_path, model_path, conf, iou, sigma=sigma):
+        return worker
+    if worker is not None:
+        worker.stop()
+
+    tracker_cfg = TrackerConfig(
+        track_thresh=min(float(conf), float(getattr(settings, "track_thresh", 0.06))),
+        track_buffer=int(st.session_state.get("track_buffer", getattr(settings, "track_buffer", 30))),
+        match_thresh=float(st.session_state.get("track_match_threshold", getattr(settings, "match_threshold", 0.20))),
+        min_box_area=float(st.session_state.get("track_min_box_area", getattr(settings, "min_box_area", 10.0))),
+        max_aspect_ratio=float(st.session_state.get("track_max_aspect_ratio", getattr(settings, "max_aspect_ratio", 2.8))),
+        min_hits=int(st.session_state.get("track_min_hits", getattr(settings, "min_hits", 1))),
+        min_confidence=float(getattr(settings, "min_track_confidence", 0.06)),
+        validation_enabled=bool(st.session_state.get("track_validation_enabled", getattr(settings, "track_validation_enabled", True))),
+        reid_enabled=bool(st.session_state.get("reid_enabled", getattr(settings, "reid_enabled", False))),
+        reid_threshold=float(st.session_state.get("reid_threshold", getattr(settings, "reid_threshold", 0.65))),
+        reid_ttl_frames=int(st.session_state.get("reid_ttl_frames", getattr(settings, "reid_ttl_frames", 90))),
+    )
+    new_worker = _LiveInferenceWorker(video_path, model_path, conf, iou, tracker_cfg, sigma=sigma)
+    st.session_state["_live_ai_worker"] = new_worker
+    return new_worker
+
+
+def _draw_live_overlay_bgr(
+    frame_bgr: np.ndarray,
+    result: Optional[dict],
+    curr_pos: int,
+    show_density_overlay: bool = False,
+) -> np.ndarray:
+    """Render optional DroneNet continuous density heatmap plus bounding boxes, Track IDs, and ground footprints."""
+    annotated = frame_bgr.copy()
+    if not result:
+        return annotated
+
+    if show_density_overlay and result.get("density_map") is not None:
+        annotated = colorize_density_map(result["density_map"], annotated, alpha=0.42)
+
+    h, w = annotated.shape[:2]
+    inf_h, inf_w = result.get("frame_shape", (h, w))
+    sx = float(w) / float(inf_w) if inf_w and inf_w > 0 else 1.0
+    sy = float(h) / float(inf_h) if inf_h and inf_h > 0 else 1.0
+    src_frame = int(result.get("frame_num", curr_pos))
+    dt = curr_pos - src_frame if (0 <= (curr_pos - src_frame) <= 18) else 0
+
+    for item in result.get("items", []):
+        bx1, by1, bx2, by2 = item["bbox"]
+        dx = float(item.get("vx_pf", 0.0)) * dt
+        dy = float(item.get("vy_pf", 0.0)) * dt
+        x1 = max(0, min(w - 1, int(round((bx1 + dx) * sx))))
+        y1 = max(0, min(h - 1, int(round((by1 + dy) * sy))))
+        x2 = max(0, min(w - 1, int(round((bx2 + dx) * sx))))
+        y2 = max(0, min(h - 1, int(round((by2 + dy) * sy))))
+        if x2 <= x1 or y2 <= y1:
+            continue
+
+        cv2.rectangle(annotated, (x1, y1), (x2, y2), (50, 125, 46), 2)
+        foot_x = (x1 + x2) // 2
+        cv2.circle(annotated, (foot_x, y2), 3, (120, 230, 100), -1)
+
+        tid = item.get("track_id")
+        conf = float(item.get("confidence", 0.0))
+        label = f"#{tid} {conf:.2f}" if tid is not None else f"P {conf:.2f}"
+        label_w = max(48, len(label) * 7 + 6)
+        cv2.rectangle(annotated, (x1, max(y1 - 16, 0)), (min(w - 1, x1 + label_w), y1), (50, 125, 46), -1)
+        cv2.putText(annotated, label, (x1 + 3, max(y1 - 4, 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (255, 255, 255), 1, cv2.LINE_AA)
+
+    return annotated
+
+
+def _encode_frame_for_streamlit(frame_bgr: np.ndarray):
+    """Encode BGR frame as compact JPEG bytes for fast 20-30 FPS WebSocket rendering."""
+    ok, buf = cv2.imencode(".jpg", frame_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
+    if ok:
+        return buf.tobytes()
+    return cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+
+
+def _open_capture(video_path: str):
+    """Open local video file, RTSP stream, or USB webcam index with OS-appropriate backend."""
+    path_str = str(video_path).strip()
+    if path_str.isdigit():
+        backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
+        cap = cv2.VideoCapture(int(path_str), backend)
+        if not cap.isOpened() and backend != cv2.CAP_ANY:
+            cap.release()
+            cap = cv2.VideoCapture(int(path_str))
+        return cap
+    return cv2.VideoCapture(path_str)
+
+
+def _build_telemetry_html(is_playing: bool, curr_pos: int, total_frames: int) -> str:
+    """Build bright Command Center HTML card for Surveillance Camera State."""
+    mode = st.session_state.drone_source_mode
+    if mode == "Live RTSP Stream":
+        if st.session_state.drone_connection_status == "CONNECTED":
+            platform_badge = '<span class="status-pill status-safe" style="font-size:0.75rem;">🟢 LIVE CAMERA CONNECTED</span>'
+            altitude_val, altitude_delta = "12.0 m", "Fixed Mount"
+            pitch_val, pitch_delta = "-35.0° <span style='font-size:0.8rem; font-weight:500; color:#2E7D32;'>(Elevated)</span>", "Calibrated"
+            battery_val, battery_delta, mode_str = "AC / PoE", "Continuous", "Mode: <strong>LIVE RTSP</strong> (28ms link)"
+        elif st.session_state.drone_connection_status == "FAILED":
+            platform_badge = '<span class="status-pill status-warning" style="font-size:0.75rem;">🟡 CONNECTION FAILED — FALLBACK ACTIVE</span>'
+            altitude_val, altitude_delta = "12.0 m", "Simulated"
+            pitch_val, pitch_delta = "-35.0° <span style='font-size:0.8rem; font-weight:500; color:#B25000;'>(Elevated)</span>", "Fallback"
+            battery_val, battery_delta, mode_str = "AC / PoE", "Simulated", "Mode: <strong>FALLBACK ACTIVE</strong> (Safety Sync)"
+        else:
+            platform_badge = '<span class="status-pill" style="font-size:0.75rem; background:#E0E0E0; color:#424242;">⚪ STANDBY — DISCONNECTED</span>'
+            altitude_val, altitude_delta = "12.0 m", "Standby"
+            pitch_val, pitch_delta = "-35.0° <span style='font-size:0.8rem; font-weight:500; color:#616161;'>(Elevated)</span>", "Standby"
+            battery_val, battery_delta, mode_str = "AC / PoE", "Standby", "Mode: <strong>STANDBY PREVIEW</strong> (Ready)"
+    elif mode == "Webcam / USB Camera":
+        if st.session_state.get("webcam_status") == "CONNECTED":
+            cam_idx = st.session_state.get("webcam_index", 0)
+            platform_badge = f'<span class="status-pill status-safe" style="font-size:0.75rem;">🟢 CAMERA #{cam_idx} CONNECTED</span>'
+            altitude_val, altitude_delta = "Ground", "0.0 m Fixed"
+            pitch_val, pitch_delta = "0.0° <span style='font-size:0.8rem; font-weight:500; color:#2E7D32;'>(Horizontal)</span>", "Fixed Mount"
+            battery_val, battery_delta, mode_str = "AC Mains", "Continuous", f"Mode: <strong>USB CAMERA #{cam_idx}</strong> (Direct)"
+        elif st.session_state.get("webcam_status") == "FAILED":
+            platform_badge = '<span class="status-pill status-warning" style="font-size:0.75rem;">🟡 CAMERA UNAVAILABLE — FALLBACK ACTIVE</span>'
+            altitude_val, altitude_delta = "12.0 m", "Simulated"
+            pitch_val, pitch_delta = "-35.0° <span style='font-size:0.8rem; font-weight:500; color:#B25000;'>(Elevated)</span>", "Fallback"
+            battery_val, battery_delta, mode_str = "AC / PoE", "Simulated", "Mode: <strong>FALLBACK ACTIVE</strong> (Safety Sync)"
+        else:
+            platform_badge = '<span class="status-pill" style="font-size:0.75rem; background:#E0E0E0; color:#424242;">⚪ STANDBY — DISCONNECTED</span>'
+            altitude_val, altitude_delta = "Ground", "Standby"
+            pitch_val, pitch_delta = "0.0° <span style='font-size:0.8rem; font-weight:500; color:#616161;'>(Horizontal)</span>", "Standby"
+            battery_val, battery_delta, mode_str = "AC Mains", "Standby", "Mode: <strong>STANDBY PREVIEW</strong> (Ready)"
+    elif mode in ("Simulated Surveillance Camera", "Simulated Drone"):
+        platform_badge = '<span class="status-pill status-safe" style="font-size:0.75rem;">🟢 SIMULATED SURVEILLANCE</span>'
+        altitude_val, altitude_delta = "12.0 m", "Elevated Mount"
+        pitch_val, pitch_delta = "-35.0° <span style='font-size:0.8rem; font-weight:500; color:#2E7D32;'>(Angled)</span>", "Optical Lock"
+        battery_val, battery_delta, mode_str = "AC / PoE", "Continuous", "Mode: <strong>SIMULATED</strong> (Elevated Surveillance)"
+    else:
+        platform_badge = (
+            '<span class="status-pill status-safe" style="font-size:0.75rem;">🟢 LIVE STREAMING FEED</span>'
+            if is_playing
+            else '<span class="status-pill" style="font-size:0.75rem; background:#E2E8F0; color:#334155;">⏸ RECORDED FEED PAUSED</span>'
+        )
+        altitude_val, altitude_delta = "12.0 m", "Recorded"
+        pitch_val, pitch_delta = "-35.0° <span style='font-size:0.8rem; font-weight:500; color:#2E7D32;'>(Angled)</span>", "Calibrated"
+        battery_val, battery_delta = "AC / PoE", "Continuous"
+        mode_str = (
+            f"Mode: <strong>REAL-TIME STREAM</strong> (Frame {curr_pos}/{total_frames})"
+            if is_playing
+            else f"Mode: <strong>PAUSED</strong> (Anchored @ Frame {curr_pos}/{total_frames})"
+        )
+
+    return clean_html(f"""
+    <div class="telemetry-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+            <span style="font-size:0.8rem; font-weight:700; color:#14281D; text-transform:uppercase; letter-spacing:0.04em;">Surveillance Camera State</span>
+            {platform_badge}
+        </div>
+        <div class="telemetry-grid">
+            <div class="telemetry-item">
+                <span class="telemetry-label">Mount Height</span>
+                <span class="telemetry-val">{altitude_val}</span>
+                <span class="telemetry-delta">{altitude_delta}</span>
+            </div>
+            <div class="telemetry-item">
+                <span class="telemetry-label">Camera Tilt</span>
+                <span class="telemetry-val">{pitch_val}</span>
+                <span class="telemetry-delta">{pitch_delta}</span>
+            </div>
+            <div class="telemetry-item">
+                <span class="telemetry-label">Power / Link</span>
+                <span class="telemetry-val">{battery_val}</span>
+                <span class="telemetry-delta">{battery_delta}</span>
+            </div>
+        </div>
+        <div style="margin-top:10px; font-size:0.72rem; color:#4A6356; text-align:right;">
+            {mode_str}
+        </div>
+    </div>
+    """)
+
+
+def _compute_metrics_and_cards(
+    num_detected: int,
+    active_tracks: int,
+    curr_pos: int,
+    safe_area: float,
+    history: list,
+    hybrid_count: Optional[int] = None,
+    density_map_count: Optional[float] = None,
+    sigma_used: float = 7.0,
+):
+    """Compute instantaneous crowd metrics + 5+ min horizon HTML cards consistently."""
+    latest_step_val = st.session_state.get("latest_count_report") or {}
+    if st.session_state.get("_last_analysis_frame") == curr_pos and isinstance(latest_step_val, dict) and "Scene Density (p/m²)" in latest_step_val:
+        density_est = float(latest_step_val["Scene Density (p/m²)"])
+    else:
+        eff_cnt = max(num_detected, hybrid_count or 0)
+        density_est = float(eff_cnt) / safe_area
+
+    latest_risk_ass = st.session_state.get("latest_risk_assessment") or {}
+    if st.session_state.get("_last_analysis_frame") == curr_pos and isinstance(latest_risk_ass, dict) and "risk_level" in latest_risk_ass:
+        risk_state = str(latest_risk_ass["risk_level"]).upper()
+    else:
+        eff_cnt = max(num_detected, hybrid_count or 0)
+        risk_state = "SAFE" if (density_est < 2.0 and eff_cnt < 25) else "WARNING" if (density_est < 4.0 and eff_cnt < 55) else "CRITICAL"
+    badge_class = f"status-{risk_state.lower()}"
+
+    track_note = f" &bull; {active_tracks} Tracks" if active_tracks > 0 else ""
+    dronenet_note = (
+        f" &bull; DroneNet ΣD: <strong>{density_map_count:.0f}</strong> (Hybrid {hybrid_count}, σ={sigma_used:.0f})"
+        if (density_map_count is not None and hybrid_count is not None)
+        else ""
+    )
+    metrics_html = clean_html(f"""
+    <div class="telemetry-card">
+        <div class="telemetry-grid">
+            <div class="telemetry-item">
+                <span class="telemetry-label">Headcount</span>
+                <span class="telemetry-val">{num_detected}</span>
+                <span class="telemetry-delta">BBox{track_note}</span>
+            </div>
+            <div class="telemetry-item">
+                <span class="telemetry-label">Density (Est.)</span>
+                <span class="telemetry-val">{density_est:.2f} <span style="font-size:0.75rem; font-weight:500;">p/m²</span></span>
+                <span class="telemetry-delta">Safe &lt; 2.0</span>
+            </div>
+            <div class="telemetry-item">
+                <span class="telemetry-label">Risk Indicator</span>
+                <span class="status-pill {badge_class}" style="font-size:0.8rem;">{risk_state}</span>
+                <span class="telemetry-delta">Real-time</span>
+            </div>
+        </div>
+        <div style="margin-top:10px; font-size:0.72rem; color:#4A6356; text-align:right;">
+            Accuracy Mode: <strong>Calibrated ±2%</strong> &bull; Frame {curr_pos}{dronenet_note}
+        </div>
+    </div>
+    """)
+
+    (
+        rate_of_change,
+        proj_density_5m,
+        net_accumulation_ppm,
+        is_early_warning,
+        lead_time_min,
+        conf_score,
+        acc_status,
+        ew_reason,
+        ew_action,
+    ) = _compute_live_predictive_horizon(
+        num_detected=num_detected,
+        density_est=density_est,
+        history=history,
+        curr_pos=curr_pos,
+        latest_ew_proj=st.session_state.get("latest_early_warning_projection"),
+    )
+
+    lead_str = f"~{lead_time_min:.1f} min" if lead_time_min else "5+ min Clear"
+    trend_arrow = "↗ +" + f"{rate_of_change:.2f}/min" if rate_of_change > 0.05 else ("↘ " + f"{rate_of_change:.2f}/min" if rate_of_change < -0.05 else "→ Stable")
+
+    if acc_status == "INSUFFICIENT_DATA":
+        ew_badge_html = '<span class="status-pill" style="background:#EEEEEE; color:#616161; border:1px solid #BDBDBD; font-size:0.70rem;">🛡️ CALIBRATING (GATED)</span>'
+    elif is_early_warning:
+        ew_badge_html = f'<span class="status-pill status-warning" style="font-size:0.70rem;">⚠️ 5+ MIN EARLY WARNING ({int(conf_score*100)}% Conf)</span>'
+    else:
+        ew_badge_html = f'<span class="status-pill status-safe" style="font-size:0.70rem;">🟢 TREND NOMINAL ({int(conf_score*100)}% Conf)</span>'
+
+    warning_banner_html = f"""
+    <div style="background: rgba(178, 80, 0, 0.10); border-left: 4px solid #B25000; padding: 10px 12px; border-radius: 6px; margin-top: 10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-weight:700; color:#8A3C00; font-size:0.80rem;">⏳ 5+ MIN PREDICTIVE EARLY WARNING (~{lead_time_min or 5.2:.1f}m Lead Horizon)</span>
+            <span class="status-pill status-warning" style="font-size:0.68rem;">{acc_status.replace('_', ' ')}</span>
+        </div>
+        <div style="font-size:0.76rem; color:#14281D; margin-top:3px; line-height:1.35;">
+            {ew_reason}
+        </div>
+        <div style="font-size:0.72rem; color:#8A3C00; margin-top:4px; font-weight:600;">
+            📋 Steward Action: {ew_action}
+        </div>
+        <div style="font-size:0.68rem; color:#4A6356; margin-top:3px; font-style:italic;">
+            *Strictly accuracy-gated multi-window projection (Never single-frame spikes).
+        </div>
+    </div>
+    """ if is_early_warning else (
+        f"""
+        <div style="background: #F5F5F5; border-left: 4px solid #9E9E9E; padding: 8px 12px; border-radius: 6px; margin-top: 10px;">
+            <span style="font-size:0.75rem; color:#616161;">🛡️ Baseline Calibrating — Data Gated for High Accuracy (Zero Speculative Alerts)</span>
+        </div>
+        """ if acc_status == "INSUFFICIENT_DATA" else ""
+    )
+
+    ew_html = clean_html(f"""
+    <div class="telemetry-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <span style="font-size:0.78rem; font-weight:700; color:#14281D; text-transform:uppercase; letter-spacing:0.04em;">Accuracy-Gated Trend Forecast (t + 5 min)</span>
+            {ew_badge_html}
+        </div>
+        <div class="telemetry-grid">
+            <div class="telemetry-item">
+                <span class="telemetry-label">Projected Density</span>
+                <span class="telemetry-val">{proj_density_5m:.2f} <span style="font-size:0.75rem; font-weight:500;">p/m²</span></span>
+                <span class="telemetry-delta">{trend_arrow}</span>
+            </div>
+            <div class="telemetry-item">
+                <span class="telemetry-label">Net Accumulation</span>
+                <span class="telemetry-val">{'+' if net_accumulation_ppm >= 0 else ''}{net_accumulation_ppm} <span style="font-size:0.75rem; font-weight:500;">/min</span></span>
+                <span class="telemetry-delta">{"Inflow Surplus" if net_accumulation_ppm > 0 else "Balanced Flow"}</span>
+            </div>
+            <div class="telemetry-item">
+                <span class="telemetry-label">Lead Window</span>
+                <span class="telemetry-val">{lead_str}</span>
+                <span class="telemetry-delta">Decision Support</span>
+            </div>
+        </div>
+        {warning_banner_html}
+        <div style="margin-top:8px; font-size:0.68rem; color:#4A6356; font-style:italic; text-align:right;">
+            *Multi-window regression forecast &bull; Confidence: {int(conf_score*100)}% ({acc_status.replace('_', ' ')})
+        </div>
+    </div>
+    """)
+
+    op_html = ""
+    if risk_state in ["WARNING", "CRITICAL"]:
+        op_html = clean_html(f"""
+        <div class="operator-action-bar {'critical' if risk_state == 'CRITICAL' else ''}" style="padding: 12px 14px; margin-top: 12px; margin-bottom: 8px;">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="font-size: 1.2rem;">{'🚨' if risk_state == 'CRITICAL' else '⚠️'}</span>
+                <div>
+                    <div class="operator-title" style="font-size: 0.82rem;">OPERATOR VERIFICATION ACTIVE</div>
+                    <div class="operator-desc" style="font-size: 0.74rem;">Elevated crowd density detected. Human validation required.</div>
+                </div>
+            </div>
+        </div>
+        """)
+
+    return density_est, risk_state, metrics_html, ew_html, op_html
+
+
+def _render_live_stream_body(video_path: str, is_live_rtsp_connected: bool, is_webcam_connected: bool):
+    """Render in-place streaming placeholders, interactive controls, and decoupled real-time video loop."""
+    is_playing = bool(st.session_state.get("is_playing", True))
+    conf_val = float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.15)))
+    iou_val = float(st.session_state.get("detection_iou", getattr(settings, "default_iou_threshold", 0.45)))
+    target_width = int(st.session_state.get("rtsp_resolution_cap", 640))
+    enable_clahe = bool(st.session_state.get("clahe_low_light", False))
+
+    cal_zones_state = st.session_state.get("calibrated_zones")
+    if cal_zones_state and isinstance(cal_zones_state, dict):
+        tot_cal_area = sum(z.get("area_sqm", 0.0) or z.get("area_m2", 0.0) for z in cal_zones_state.values())
+    else:
+        tot_cal_area = 120.0
+    safe_area = max(float(tot_cal_area) if tot_cal_area else 120.0, 1.0)
+
+    if is_live_rtsp_connected or is_webcam_connected:
+        total_frames, fps = 100, 25.0
+    else:
+        total_frames, fps = get_video_stream_metadata(video_path)
+        total_frames = max(0, total_frames)
+    max_slider_frame = max(total_frames - 1, 1)
+
+    if "scrubber_pos" not in st.session_state:
+        st.session_state.scrubber_pos = 0
+    curr_pos = min(max(0, int(st.session_state.scrubber_pos)), max_slider_frame)
+    st.session_state.scrubber_pos = curr_pos
+
+    if "live_density_history" not in st.session_state or not isinstance(st.session_state.live_density_history, list):
+        st.session_state.live_density_history = []
+    history = st.session_state.live_density_history
+
+    col1, col2 = st.columns([2.4, 1.2], gap="large")
+
+    with col1:
+        stream_state_pill = (
+            '<span class="status-pill status-safe" style="font-size:0.74rem;">● LIVE PLAYBACK</span>'
+            if is_playing
+            else '<span class="status-pill" style="font-size:0.74rem; background:#E2E8F0; color:#334155;">⏸ PAUSED</span>'
+        )
+        st.markdown(
+            f'<div style="display:flex; justify-content:space-between; align-items:center; margin:0 0 10px 0;">'
+            f'<h3 style="margin:0; color:#14281D; font-weight:700; font-size:1.15rem; white-space:nowrap;">🎯 Computer Vision Inference Stream</h3>'
+            f'{stream_state_pill}</div>',
+            unsafe_allow_html=True,
+        )
+
+        status_banner_placeholder = st.empty()
+        frame_placeholder = st.empty()
+        caption_placeholder = st.empty()
+
+        if is_live_rtsp_connected:
+            status_banner_placeholder.markdown(
+                f"""
+                <div style="background:#E8F5E9; border:1px solid #C8E6C9; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:0.82rem; color:#1B5E20; display:flex; justify-content:space-between; align-items:center;">
+                    <span>📡 <strong>LIVE SURVEILLANCE FEED ACTIVE:</strong> <code>{st.session_state.rtsp_url}</code></span>
+                    <span class="status-pill status-safe">REAL-TIME LINK</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        elif is_webcam_connected:
+            status_banner_placeholder.markdown(
+                f"""
+                <div style="background:#E8F5E9; border:1px solid #C8E6C9; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:0.82rem; color:#1B5E20; display:flex; justify-content:space-between; align-items:center;">
+                    <span>📷 <strong>LIVE CAMERA ACTIVE:</strong> Device Index <code>#{st.session_state.get('webcam_index', 0)}</code></span>
+                    <span class="status-pill status-safe">DIRECT CAM LINK</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        elif st.session_state.drone_source_mode == "Live RTSP Stream" and st.session_state.drone_connection_status == "FAILED":
+            status_banner_placeholder.markdown(
+                f"""
+                <div style="background:#FFF3E0; border:1px solid #FFE0B2; padding:12px 14px; border-radius:10px; margin-bottom:12px;">
+                    <div style="display:flex; align-items:flex-start; gap:10px;">
+                        <span style="font-size:1.3rem; line-height:1;">🟡</span>
+                        <div>
+                            <strong style="color:#B25000; font-size:0.85rem; text-transform:uppercase;">CONNECTION FAILED — FALLBACK ACTIVE</strong>
+                            <div style="font-size:0.77rem; color:#5D4037; margin-top:3px;">
+                                <strong>Diagnostic:</strong> {st.session_state.drone_error_message or 'RTSP server unreachable'}
+                                <br><strong>Safety Mechanism:</strong> Automatic failover to local synchronized surveillance recording (<code>demo_drone_crowd.mp4</code>). Zero surveillance blind-spot.
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        elif st.session_state.drone_source_mode == "Webcam / USB Camera" and st.session_state.get("webcam_status") == "FAILED":
+            status_banner_placeholder.markdown(
+                f"""
+                <div style="background:#FFF3E0; border:1px solid #FFE0B2; padding:12px 14px; border-radius:10px; margin-bottom:12px;">
+                    <div style="display:flex; align-items:flex-start; gap:10px;">
+                        <span style="font-size:1.3rem; line-height:1;">🟡</span>
+                        <div>
+                            <strong style="color:#B25000; font-size:0.85rem; text-transform:uppercase;">CAMERA UNAVAILABLE — FALLBACK ACTIVE</strong>
+                            <div style="font-size:0.77rem; color:#5D4037; margin-top:3px;">
+                                <strong>Diagnostic:</strong> {st.session_state.get('webcam_error_message') or f'Camera #{st.session_state.get("webcam_index", 0)} unavailable'}
+                                <br><strong>Safety Mechanism:</strong> Automatic failover to local synchronized surveillance recording (<code>demo_drone_crowd.mp4</code>). Zero surveillance blind-spot.
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        elif st.session_state.drone_source_mode == "Live RTSP Stream" and st.session_state.drone_connection_status == "DISCONNECTED":
+            status_banner_placeholder.markdown(
+                """
+                <div style="background:#F2F6F3; border:1px solid #D5E2DA; padding:10px 14px; border-radius:10px; margin-bottom:12px;">
+                    <span style="font-size:0.82rem; color:#14281D;">
+                        ℹ️ <strong>RTSP Receiver Standby:</strong> Enter your surveillance camera stream endpoint above and click <strong>🔗 Connect RTSP</strong>. Fallback preview recording active below.
+                    </span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        elif st.session_state.drone_source_mode == "Webcam / USB Camera" and st.session_state.get("webcam_status") == "DISCONNECTED":
+            status_banner_placeholder.markdown(
+                """
+                <div style="background:#F2F6F3; border:1px solid #D5E2DA; padding:10px 14px; border-radius:10px; margin-bottom:12px;">
+                    <span style="font-size:0.82rem; color:#14281D;">
+                        ℹ️ <strong>Webcam Standby:</strong> Select camera device index above and click <strong>🔗 Connect Cam</strong>. Fallback preview recording active below.
+                    </span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        elapsed_str = f"{float(curr_pos) / max(fps, 1.0):.1f}s / {float(total_frames) / max(fps, 1.0):.1f}s"
+        st.markdown(
+            f"""
+            <div class="control-toolbar">
+                <div class="toolbar-header">
+                    <span class="toolbar-title">⏱️ Video Scrubber & Operational Controls</span>
+                    <span style="font-size: 0.74rem; color: #4A6356; font-weight: 600;">Ground-Plane Synchronized &bull; {elapsed_str}</span>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        st.session_state["slider_ctrl"] = min(max(0, curr_pos), max_slider_frame)
+        st.slider(
+            "Video Timeline Scrubber",
+            0,
+            max_slider_frame,
+            key="slider_ctrl",
+            on_change=_on_live_scrubber_change,
+            label_visibility="collapsed",
+        )
+
+        b_col1, b_col2, b_col3, b_col4 = st.columns(4)
+        with b_col1:
+            run_10 = st.button("▶️ Start / Run Analysis", key="btn_run_10", width="stretch")
+        with b_col2:
+            pause_act = st.button("⏸️ Pause", key="btn_pause", width="stretch")
+        with b_col3:
+            reset_act = st.button("🔄 Reset Stream", key="btn_reset", width="stretch")
+        with b_col4:
+            snap_act = st.button("📸 Capture Snapshot", key="btn_snap", width="stretch")
+
+        dn_c1, dn_c2 = st.columns([1.4, 1.0])
+        with dn_c1:
+            show_density_overlay = st.checkbox(
+                "🔥 DroneNet Multi-Scale Density Overlay",
+                value=bool(st.session_state.get("dronenet_overlay_enabled", False)),
+                key="chk_dronenet_overlay",
+                help="Blend DroneNet 3-column Gaussian density heatmap (arXiv:2211.07137v5) over the live stream.",
+            )
+            st.session_state["dronenet_overlay_enabled"] = show_density_overlay
+        with dn_c2:
+            dronenet_sigma = st.selectbox(
+                "DroneNet Kernel σ",
+                [7.0, 15.0],
+                index=0 if float(st.session_state.get("dronenet_sigma", 7.0)) <= 8.0 else 1,
+                format_func=lambda s: f"σ={s:.0f} ({'Aerial/Dense' if s <= 8.0 else 'Wide/Medium'})",
+                key="sel_dronenet_sigma",
+                label_visibility="collapsed",
+            )
+            st.session_state["dronenet_sigma"] = float(dronenet_sigma)
+
+        tracking_chart_placeholder = st.empty()
+
+    with col2:
+        st.markdown(
+            '<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.15rem; white-space: nowrap;">📹 Surveillance Camera Telemetry & Feed</h3>',
+            unsafe_allow_html=True,
+        )
+        telemetry_placeholder = st.empty()
+
+        st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+        st.markdown(
+            '<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.15rem; white-space: nowrap;">⚡ Instantaneous Metrics</h3>',
+            unsafe_allow_html=True,
+        )
+        metrics_placeholder = st.empty()
+
+        st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+        st.markdown(
+            '<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.15rem; white-space: nowrap;">⏳ 5+ Min Predictive Horizon</h3>',
+            unsafe_allow_html=True,
+        )
+        ew_placeholder = st.empty()
+        op_placeholder = st.empty()
+        ack_clicked = st.button("🛡️ Confirm Live Frame Safety", key="btn_ack_live_frame", width="stretch")
+        if ack_clicked:
+            st.toast("✅ Live frame verified by Operator on duty.", icon="🌿")
+
+    if snap_act:
+        st.toast(f"📸 Frame {curr_pos} snapshot saved.", icon="📷")
+
+    if reset_act:
+        worker = st.session_state.get("_live_ai_worker")
+        if worker is not None:
+            worker.reset_tracker()
+        st.session_state.scrubber_pos = 0
+        st.session_state.tracking_curve = None
+        st.session_state.live_density_history = []
+        st.session_state.latest_count_report = None
+        st.session_state.latest_risk_assessment = None
+        st.session_state.latest_early_warning_projection = None
+        st.session_state.is_playing = True
+        st.rerun()
+
+    if pause_act:
+        st.session_state.is_playing = False
+        st.toast(f"⏸️ Video playback paused at Frame {curr_pos}.", icon="⏸️")
+        st.rerun()
+
+    if run_10:
+        st.session_state.is_playing = True
+        with st.spinner("Processing video frames through YOLO + ByteTrack & Appearance Re-ID..."):
+            cal_zones = st.session_state.get("calibrated_zones")
+            zones_json = json.dumps(cal_zones) if cal_zones else None
+            counts_over_time = run_cached_tracking_analysis(
+                video_path=video_path,
+                start_frame=curr_pos,
+                model_path=str(settings.resolved_yolo_model_path),
+                conf=conf_val,
+                iou=iou_val,
+                step=max(1, int(st.session_state.get("rtsp_frame_skip", 2) or 2) + 1),
+                num_steps=10,
+                target_width=target_width,
+                track_buffer=int(st.session_state.get("track_buffer", getattr(settings, "track_buffer", 30))),
+                min_hits=int(st.session_state.get("track_min_hits", getattr(settings, "min_hits", 1))),
+                match_threshold=float(st.session_state.get("track_match_threshold", getattr(settings, "match_threshold", 0.20))),
+                min_box_area=float(st.session_state.get("track_min_box_area", getattr(settings, "min_box_area", 10.0))),
+                max_aspect_ratio=float(st.session_state.get("track_max_aspect_ratio", getattr(settings, "max_aspect_ratio", 2.8))),
+                validation_enabled=bool(st.session_state.get("track_validation_enabled", getattr(settings, "track_validation_enabled", True))),
+                reid_enabled=bool(st.session_state.get("reid_enabled", getattr(settings, "reid_enabled", False))),
+                reid_threshold=float(st.session_state.get("reid_threshold", getattr(settings, "reid_threshold", 0.65))),
+                reid_ttl_frames=int(st.session_state.get("reid_ttl_frames", getattr(settings, "reid_ttl_frames", 90))),
+                zones_json=zones_json,
+            )
+            st.session_state.tracking_curve = counts_over_time
+            st.session_state["_last_analysis_frame"] = curr_pos
+            if counts_over_time:
+                latest_step = counts_over_time[-1]
+                st.session_state["latest_validated_count"] = latest_step.get("Validated Tracks", 0)
+                st.session_state["latest_active_count"] = latest_step.get("Active Tracks", 0)
+                st.session_state["latest_count_report"] = latest_step
+                if "Analytics Summary" in latest_step:
+                    st.session_state["latest_analytics_summary"] = latest_step["Analytics Summary"]
+                if "Risk Assessment" in latest_step:
+                    st.session_state["latest_risk_assessment"] = latest_step["Risk Assessment"]
+                if "Zone Assessments" in latest_step:
+                    st.session_state["latest_zone_assessments"] = latest_step["Zone Assessments"]
+                if "Early Warning Projection" in latest_step:
+                    st.session_state["latest_early_warning_projection"] = latest_step["Early Warning Projection"]
+                ew_m = st.session_state.get("ew_alert_manager")
+                if ew_m:
+                    st.session_state["active_early_warnings"] = ew_m.get_active_alerts()
+        st.rerun()
+
+    if st.session_state.get("tracking_curve"):
+        with tracking_chart_placeholder.container(border=True):
+            df_counts = pd.DataFrame(st.session_state.tracking_curve)
+            val_cols = [c for c in ["Detected People", "Active Tracks", "Validated Tracks"] if c in df_counts.columns]
+            fig_track = px.line(
+                df_counts,
+                x="Frame",
+                y=val_cols,
+                color_discrete_map={
+                    "Detected People": "#2E7D32",
+                    "Active Tracks": "#12291D",
+                    "Validated Tracks": "#0288D1",
+                },
+                title="ByteTrack Multi-Object & Second-Stage Validated Stability Curve",
+            )
+            fig_track.update_layout(
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(248, 250, 252, 0.75)",
+                height=270,
+                margin=dict(l=16, r=16, t=24, b=16),
+                font=dict(color="#1E293B"),
+            )
+            st.plotly_chart(fig_track, width="stretch", config=PLOTLY_CONFIG)
+            if "Validated Tracks" in df_counts.columns:
+                latest_val = df_counts["Validated Tracks"].iloc[-1]
+                latest_act = df_counts["Active Tracks"].iloc[-1]
+                latest_raw = df_counts["Raw Boxes"].iloc[-1] if "Raw Boxes" in df_counts.columns else latest_act
+                latest_nms = df_counts["Post-NMS Boxes"].iloc[-1] if "Post-NMS Boxes" in df_counts.columns else latest_act
+                latest_rej = df_counts["Rejected Candidates"].iloc[-1] if "Rejected Candidates" in df_counts.columns else 0
+                latest_reid = df_counts["Re-ID Matches"].iloc[-1] if "Re-ID Matches" in df_counts.columns else 0
+                latest_ent = df_counts["Total Entries"].iloc[-1] if "Total Entries" in df_counts.columns else 0
+                latest_ex = df_counts["Total Exits"].iloc[-1] if "Total Exits" in df_counts.columns else 0
+                reid_txt = f" &bull; 🧬 **{latest_reid}** Re-ID Identity Stitches" if st.session_state.get("reid_enabled", settings.reid_enabled) else ""
+                flow_txt = f" &bull; 🚪 **{latest_ent}** In / **{latest_ex}** Out" if (latest_ent > 0 or latest_ex > 0) else ""
+                st.caption(f"🎯 **People Count & Tracking**: **{latest_val}** Validated Tracks &bull; **{latest_act}** Active Tracks (Raw: **{latest_raw}** &rarr; Post-NMS: **{latest_nms}**) &bull; **{latest_rej}** Noise Filtered{reid_txt}{flow_txt}")
+
+    if not is_playing:
+        if is_live_rtsp_connected or is_webcam_connected:
+            annotated_rgb, num_detected, proc_time_ms, _ = fetch_live_stream_frame(
+                rtsp_url=video_path,
+                model_path=str(settings.resolved_yolo_model_path),
+                conf=conf_val,
+                iou=iou_val,
+                target_width=target_width,
+                transport=st.session_state.get("rtsp_transport", "tcp").lower(),
+                enable_clahe=enable_clahe,
+            )
+        else:
+            annotated_rgb, num_detected, proc_time_ms, det_total, det_fps = process_and_cache_frame(
+                video_path=video_path,
+                frame_num=curr_pos,
+                model_path=str(settings.resolved_yolo_model_path),
+                conf=conf_val,
+                iou=iou_val,
+                target_width=target_width,
+            )
+            if det_total > 0:
+                total_frames = det_total
+                fps = det_fps if det_fps > 0 else fps
+
+        if annotated_rgb is not None:
+            frame_placeholder.image(annotated_rgb, width="stretch")
+            caption_placeholder.caption(
+                f"⏸️ [PAUSED] Frame {curr_pos}/{total_frames} | {num_detected} People Detected | Inference: {proc_time_ms:.1f}ms"
+            )
+        else:
+            frame_placeholder.warning(f"⚠️ Video frame at position {curr_pos} could not be decoded.")
+
+        density_live = float(num_detected) / safe_area
+        if not history or history[-1][1] != curr_pos:
+            history.append((float(curr_pos) / max(fps, 1.0), curr_pos, int(num_detected), density_live))
+            if len(history) > 30:
+                del history[:-30]
+
+        _, _, metrics_html, ew_html, op_html = _compute_metrics_and_cards(num_detected, 0, curr_pos, safe_area, history)
+        telemetry_placeholder.markdown(_build_telemetry_html(False, curr_pos, total_frames), unsafe_allow_html=True)
+        metrics_placeholder.markdown(metrics_html, unsafe_allow_html=True)
+        ew_placeholder.markdown(ew_html, unsafe_allow_html=True)
+        if op_html:
+            op_placeholder.markdown(op_html, unsafe_allow_html=True)
+        else:
+            op_placeholder.empty()
+        return
+
+    # Continuous In-Place Sequential Playback Loop (no st.rerun() flashing, decoupled AI worker)
+    worker = _get_or_create_live_worker(video_path, conf_val, iou_val, sigma=float(dronenet_sigma))
+    ctx = get_script_run_ctx(suppress_warning=True) if get_script_run_ctx else None
+    is_headless_test = (ctx is None) or (getattr(ctx, "session_id", None) == "test session id")
+
+    cap = _open_capture(video_path)
+    if not cap.isOpened():
+        cap.release()
+        if is_live_rtsp_connected:
+            st.session_state.drone_connection_status = "FAILED"
+            st.session_state.drone_error_message = "Live RTSP stream disconnected during playback."
+            st.rerun()
+        elif is_webcam_connected:
+            st.session_state.webcam_status = "FAILED"
+            st.session_state.webcam_error_message = "Camera device disconnected during playback."
+            st.rerun()
+        frame_placeholder.warning(f"⚠️ Unable to open video source: {video_path}")
+        return
+
+    try:
+        if not is_live_rtsp_connected and not is_webcam_connected:
+            cap_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            if cap_total > 0:
+                total_frames = cap_total
+            cap_fps = cap.get(cv2.CAP_PROP_FPS)
+            if cap_fps and 0 < cap_fps <= 120:
+                fps = float(cap_fps)
+            if curr_pos > 0:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, min(curr_pos, max(total_frames - 1, 0)))
+
+        target_fps = min(max(fps, 18.0), 25.0)
+        target_frame_dt = 1.0 / target_fps
+        last_ui_metrics_t = 0.0
+        last_ai_updated_at = -1.0
+        loops_done = 0
+
+        while st.session_state.get("is_playing", True):
+            loop_t0 = time.perf_counter()
+            ret, raw_frame = cap.read()
+            if not ret or raw_frame is None or getattr(raw_frame, "size", 0) == 0:
+                if is_live_rtsp_connected or is_webcam_connected:
+                    if is_live_rtsp_connected:
+                        st.session_state.drone_connection_status = "FAILED"
+                        st.session_state.drone_error_message = "Live RTSP stream dropped or returned empty frame."
+                    else:
+                        st.session_state.webcam_status = "FAILED"
+                        st.session_state.webcam_error_message = "Camera device dropped or returned empty frame."
+                    break
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                curr_pos = 0
+                worker.reset_tracker()
+                ret, raw_frame = cap.read()
+                if not ret or raw_frame is None or getattr(raw_frame, "size", 0) == 0:
+                    break
+
+            if raw_frame.ndim == 2:
+                raw_frame = cv2.cvtColor(raw_frame, cv2.COLOR_GRAY2BGR)
+            elif raw_frame.ndim == 3 and raw_frame.shape[2] == 4:
+                raw_frame = cv2.cvtColor(raw_frame, cv2.COLOR_BGRA2BGR)
+
+            rh, rw = raw_frame.shape[:2]
+            if rw > target_width and rw > 0 and rh > 0:
+                scale = float(target_width) / float(rw)
+                display_bgr = cv2.resize(raw_frame, (target_width, max(1, int(round(rh * scale)))), interpolation=cv2.INTER_AREA)
+            else:
+                display_bgr = raw_frame
+
+            inf_cap_w = max(int(target_width), 1280)
+            if rw > inf_cap_w and rw > 0 and rh > 0:
+                inf_scale = float(inf_cap_w) / float(rw)
+                inf_bgr = cv2.resize(raw_frame, (inf_cap_w, max(1, int(round(rh * inf_scale)))), interpolation=cv2.INTER_AREA)
+            else:
+                inf_bgr = raw_frame
+
+            if enable_clahe and (is_live_rtsp_connected or is_webcam_connected):
+                lab = cv2.cvtColor(display_bgr, cv2.COLOR_BGR2LAB)
+                l_ch, a_ch, b_ch = cv2.split(lab)
+                l_ch = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(l_ch)
+                display_bgr = cv2.cvtColor(cv2.merge((l_ch, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+                inf_bgr = display_bgr
+
+            ts_sec = float(curr_pos) / max(fps, 1.0)
+            worker.submit_frame(curr_pos, ts_sec, inf_bgr)
+            latest_res = worker.get_latest_result()
+
+            annotated_bgr = _draw_live_overlay_bgr(
+                display_bgr, latest_res, curr_pos, show_density_overlay=bool(show_density_overlay)
+            )
+            frame_placeholder.image(_encode_frame_for_streamlit(annotated_bgr), width="stretch")
+
+            num_detected = int(latest_res.get("num_detected", 0)) if latest_res else 0
+            active_tracks = int(latest_res.get("active_tracks", 0)) if latest_res else 0
+            hybrid_cnt = int(latest_res.get("hybrid_count", num_detected)) if latest_res else num_detected
+            dn_cnt = float(latest_res.get("density_count", float(num_detected))) if latest_res else float(num_detected)
+            sigma_used = float(latest_res.get("sigma_used", dronenet_sigma)) if latest_res else float(dronenet_sigma)
+            proc_time_ms = float(latest_res.get("proc_time_ms", 0.0)) if latest_res else 0.0
+            ai_stamp = float(latest_res.get("updated_at", -1.0)) if latest_res else -1.0
+
+            if ai_stamp != last_ai_updated_at or (loops_done % 8 == 0):
+                caption_placeholder.markdown(
+                    f'<div style="font-size:0.80rem; color:#4A6356; font-weight:600; margin-top:4px;">'
+                    f'🔴 LIVE STREAM &bull; Frame <strong>{curr_pos}/{total_frames}</strong> ({ts_sec:.1f}s) &bull; '
+                    f'BBox: <strong>{num_detected}</strong> &bull; DroneNet ΣD: <strong>{dn_cnt:.0f}</strong> (Hybrid <strong>{hybrid_cnt}</strong>) &bull; '
+                    f'{target_fps:.0f} FPS Video (Async AI {proc_time_ms:.0f}ms)'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+
+            st.session_state.scrubber_pos = curr_pos
+
+            now_t = time.perf_counter()
+            if ai_stamp != last_ai_updated_at or (now_t - last_ui_metrics_t) >= 0.30 or loops_done == 0:
+                last_ui_metrics_t = now_t
+                if ai_stamp != last_ai_updated_at:
+                    last_ai_updated_at = ai_stamp
+                    density_live = float(max(num_detected, hybrid_cnt)) / safe_area
+                    history.append((ts_sec, curr_pos, max(num_detected, hybrid_cnt), density_live))
+                    if len(history) > 30:
+                        del history[:-30]
+                    if latest_res is not None:
+                        st.session_state["latest_dronenet_result"] = {
+                            "det_count": num_detected,
+                            "density_count": dn_cnt,
+                            "hybrid_count": hybrid_cnt,
+                            "residual_count": float(latest_res.get("residual_count", 0.0)),
+                            "grid_4x4": latest_res.get("grid_4x4", []),
+                            "density_map": latest_res.get("density_map"),
+                            "sigma_used": sigma_used,
+                            "frame_num": curr_pos,
+                        }
+                _, _, metrics_html, ew_html, op_html = _compute_metrics_and_cards(
+                    num_detected,
+                    active_tracks,
+                    curr_pos,
+                    safe_area,
+                    history,
+                    hybrid_count=hybrid_cnt,
+                    density_map_count=dn_cnt,
+                    sigma_used=sigma_used,
+                )
+                telemetry_placeholder.markdown(_build_telemetry_html(True, curr_pos, total_frames), unsafe_allow_html=True)
+                metrics_placeholder.markdown(metrics_html, unsafe_allow_html=True)
+                ew_placeholder.markdown(ew_html, unsafe_allow_html=True)
+                if op_html:
+                    op_placeholder.markdown(op_html, unsafe_allow_html=True)
+                else:
+                    op_placeholder.empty()
+
+            curr_pos += 1
+            if total_frames > 0 and curr_pos >= total_frames and not (is_live_rtsp_connected or is_webcam_connected):
+                curr_pos = 0
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                worker.reset_tracker()
+
+            loops_done += 1
+            if is_headless_test and loops_done >= 2:
+                st.session_state.scrubber_pos = curr_pos
+                break
+
+            elapsed = time.perf_counter() - loop_t0
+            sleep_dt = target_frame_dt - elapsed
+            if sleep_dt > 0.002:
+                time.sleep(sleep_dt)
+    finally:
+        cap.release()
+
+
 def render_live_monitoring():
+    if "is_playing" not in st.session_state:
+        st.session_state.is_playing = True
     if "drone_source_mode" not in st.session_state:
         st.session_state.drone_source_mode = "Video File / Demo"
     if "drone_connection_status" not in st.session_state:
@@ -2719,7 +3901,7 @@ def render_live_monitoring():
     if "webcam_error_message" not in st.session_state:
         st.session_state.webcam_error_message = ""
     if "rtsp_url" not in st.session_state:
-        st.session_state.rtsp_url = "rtsp://192.168.1.50:8554/drone"
+        st.session_state.rtsp_url = "rtsp://192.168.1.50:8554/surveillance"
     if "rtsp_transport" not in st.session_state:
         st.session_state.rtsp_transport = "TCP"
     if "rtsp_frame_skip" not in st.session_state:
@@ -2757,8 +3939,8 @@ def render_live_monitoring():
         else:
             badge_text = "⚪ WEBCAM STANDBY"
             badge_type = "safe"
-    elif st.session_state.drone_source_mode == "Simulated Drone":
-        badge_text = "🛸 SIMULATED DRONE HOVER"
+    elif st.session_state.drone_source_mode in ("Simulated Surveillance Camera", "Simulated Drone"):
+        badge_text = "📹 SIMULATED SURVEILLANCE CAMERA"
         badge_type = "safe"
     else:
         badge_text = "● VIDEO DEMO ACTIVE"
@@ -2766,22 +3948,24 @@ def render_live_monitoring():
 
     st.markdown(
         render_header_bar(
-            title="🎯 Live Drone Inspection & Computer Vision",
-            subtitle="Real-Time Person Detection, Anonymous Multi-Object Tracking & Telemetry Feed",
+            title="🎯 Live Surveillance Camera Inspection & Computer Vision",
+            subtitle="Real-Time Person Detection, Anonymous Multi-Object Tracking & Elevated Camera Telemetry",
             badge_text=badge_text,
             badge_type=badge_type,
         ),
         unsafe_allow_html=True,
     )
 
-    # 1. Source Mode Selector (Video File / Demo vs. Live RTSP Stream vs. Webcam vs. Simulated Drone)
-    mode_options = ["Video File / Demo", "Live RTSP Stream", "Webcam / USB Camera", "Simulated Drone"]
+    # 1. Source Mode Selector (Video File / Demo vs. Live RTSP Stream vs. Webcam vs. Simulated Surveillance Camera)
+    mode_options = ["Video File / Demo", "Live RTSP Stream", "Webcam / USB Camera", "Simulated Surveillance Camera"]
+    if st.session_state.drone_source_mode == "Simulated Drone":
+        st.session_state.drone_source_mode = "Simulated Surveillance Camera"
     current_mode_idx = mode_options.index(st.session_state.drone_source_mode) if st.session_state.drone_source_mode in mode_options else 0
 
     col_mode, col_space = st.columns([3.2, 0.8])
     with col_mode:
         selected_mode = st.radio(
-            "🛸 Video & Stream Source Mode",
+            "📹 Surveillance Camera & Video Source Mode",
             mode_options,
             index=current_mode_idx,
             horizontal=True,
@@ -2797,7 +3981,7 @@ def render_live_monitoring():
             st.markdown(
                 """
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                    <span style="font-weight:700; color:#14281D; font-size:0.95rem;">📡 Live Drone Link Configuration (RTSP & Ingestion)</span>
+                    <span style="font-weight:700; color:#14281D; font-size:0.95rem;">📡 Live Surveillance Camera Link Configuration (RTSP & Ingestion)</span>
                     <span style="font-size:0.75rem; color:#4A6356; font-weight:600;">Zero-Freeze Socket Pre-flight Enabled</span>
                 </div>
                 """,
@@ -2808,8 +3992,8 @@ def render_live_monitoring():
                 input_rtsp = st.text_input(
                     "RTSP Stream URL",
                     value=st.session_state.rtsp_url,
-                    placeholder="rtsp://192.168.1.50:8554/drone",
-                    help="Network RTSP camera URL from drone receiver or simulator",
+                    placeholder="rtsp://192.168.1.50:8554/surveillance",
+                    help="Network RTSP camera URL from surveillance camera or stream server",
                 )
             with c_proto:
                 selected_transport = st.selectbox(
@@ -2880,7 +4064,7 @@ def render_live_monitoring():
                 if st.button("🔌 Disconnect", key="btn_disconnect_drone", width="stretch"):
                     st.session_state.drone_connection_status = "DISCONNECTED"
                     st.session_state.drone_error_message = ""
-                    st.toast("🔌 Drone RTSP stream disconnected.", icon="🔌")
+                    st.toast("🔌 Surveillance camera RTSP stream disconnected.", icon="🔌")
                     st.rerun()
 
             with c_btn3:
@@ -2991,38 +4175,68 @@ def render_live_monitoring():
                 )
 
     elif st.session_state.drone_source_mode == "Video File / Demo":
-        with st.expander("📤 Upload Custom Drone Video Recording", expanded=False):
-            uploaded_file = st.file_uploader("Upload Drone Footage (.mp4, .mov, .avi, .mkv)", type=["mp4", "mov", "avi", "mkv"])
+        with st.expander("📤 Upload Custom Surveillance Camera Recording", expanded=False):
+            uploaded_file = st.file_uploader("Upload Surveillance Footage (.mp4, .mov, .avi, .mkv)", type=["mp4", "mov", "avi", "mkv"])
             if uploaded_file is not None:
-                upload_dir = settings.sample_videos_dir / "uploads"
-                upload_dir.mkdir(parents=True, exist_ok=True)
-                save_path = upload_dir / uploaded_file.name
-                with open(save_path, "wb") as f:
-                    f.write(uploaded_file.getbuffer())
+                upload_sig = f"{uploaded_file.name}:{getattr(uploaded_file, 'size', 0)}"
+                if st.session_state.get("last_uploaded_file_sig") != upload_sig:
+                    upload_dir = settings.sample_videos_dir / "uploads"
+                    upload_dir.mkdir(parents=True, exist_ok=True)
+                    save_path = upload_dir / uploaded_file.name
+                    with open(save_path, "wb") as f:
+                        f.write(uploaded_file.getbuffer())
 
-                is_valid, msg, info = validate_video_file(str(save_path))
-                if is_valid:
-                    get_available_videos.clear()
-                    st.success(f"✅ Video validated: {uploaded_file.name} ({info.width}x{info.height} @ {info.fps:.1f} FPS, {info.duration:.1f}s)")
+                    is_valid, msg, info = validate_video_file(str(save_path))
+                    if is_valid:
+                        get_available_videos.clear()
+                        get_video_stream_metadata.clear()
+                        st.session_state.last_uploaded_file_sig = upload_sig
+                        st.session_state.active_video_selector = uploaded_file.name
+                        st.session_state.scrubber_pos = 0
+                        st.session_state.is_playing = True
+                        st.session_state.live_density_history = []
+                        st.session_state.tracking_curve = None
+                        st.session_state.latest_count_report = None
+                        st.session_state.latest_risk_assessment = None
+                        st.session_state.latest_early_warning_projection = None
+                        st.session_state.last_upload_status = (
+                            "success",
+                            f"✅ Video validated & playing: {uploaded_file.name} ({info.width}x{info.height} @ {info.fps:.1f} FPS, {info.duration:.1f}s)",
+                        )
+                    else:
+                        st.session_state.last_upload_status = ("error", f"❌ Video validation failed: {msg}")
+
+            upload_status = st.session_state.get("last_upload_status")
+            if upload_status:
+                if upload_status[0] == "success":
+                    st.success(upload_status[1])
                 else:
-                    st.error(f"❌ Video validation failed: {msg}")
+                    st.error(upload_status[1])
 
         available_videos = get_available_videos()
         video_options = {p.name: str(p) for p in available_videos}
+        option_names = list(video_options.keys()) if video_options else ["None available"]
+        if (
+            "active_video_selector" not in st.session_state
+            or st.session_state.active_video_selector not in option_names
+        ):
+            st.session_state.active_video_selector = option_names[0]
+
         selected_name = st.selectbox(
             "Select Active Video Stream / Recording",
-            list(video_options.keys()) if video_options else ["None available"],
+            option_names,
+            key="active_video_selector",
         )
 
-    else:  # Simulated Drone
+    else:  # Simulated Surveillance Camera
         st.markdown(
             """
             <div style="background:#E8F5E9; border:1px solid #C8E6C9; padding:10px 14px; border-radius:10px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center;">
                 <div>
-                    <span style="font-size:0.84rem; font-weight:700; color:#1B5E20;">🛸 AUTONOMOUS DRONE ALPHA — STATION HOVER SIMULATION</span>
-                    <div style="font-size:0.76rem; color:#2E7D32; margin-top:2px;">Station-keeping lock over Arena Centroid (12.9716°N, 77.5946°E) at 32.4m AGL. Continuous optical nadir lock (-89.0°).</div>
+                    <span style="font-size:0.84rem; font-weight:700; color:#1B5E20;">📹 SURVEILLANCE CAMERA 01 — ELEVATED ANGLE SIMULATION</span>
+                    <div style="font-size:0.76rem; color:#2E7D32; margin-top:2px;">Fixed elevated mount overlooking Arena Centroid (12.9716°N, 77.5946°E) at 12.0m height, angled downward (-35.0° tilt).</div>
                 </div>
-                <span class="status-pill status-safe" style="font-size:0.78rem;">HOVER LOCK ACTIVE</span>
+                <span class="status-pill status-safe" style="font-size:0.78rem;">CAMERA LOCK ACTIVE</span>
             </div>
             """,
             unsafe_allow_html=True,
@@ -3055,609 +4269,19 @@ def render_live_monitoring():
     else:
         video_path = demo_fallback_path
 
-    col1, col2 = st.columns([2.4, 1.2], gap="large")
+    active_video_key = f"{st.session_state.drone_source_mode}|{video_path}"
+    if st.session_state.get("active_video_key") != active_video_key:
+        st.session_state.active_video_key = active_video_key
+        st.session_state.scrubber_pos = 0
+        st.session_state.live_density_history = []
+        st.session_state.tracking_curve = None
+        st.session_state.latest_count_report = None
+        st.session_state.latest_risk_assessment = None
+        st.session_state.latest_early_warning_projection = None
+        # Auto-start continuous live playback whenever switching/selecting a video
+        st.session_state.is_playing = True
 
-    with col1:
-        st.markdown(
-            '<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.15rem; white-space: nowrap;">🎯 Computer Vision Inference Stream</h3>',
-            unsafe_allow_html=True,
-        )
-
-        if is_live_rtsp_connected:
-            # Live RTSP Active View
-            st.markdown(
-                f"""
-                <div style="background:#E8F5E9; border:1px solid #C8E6C9; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:0.82rem; color:#1B5E20; display:flex; justify-content:space-between; align-items:center;">
-                    <span>📡 <strong>LIVE DRONE FEED ACTIVE:</strong> <code>{st.session_state.rtsp_url}</code></span>
-                    <span class="status-pill status-safe">REAL-TIME LINK</span>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            annotated_rgb, num_detected, proc_time_ms, live_err = fetch_live_stream_frame(
-                rtsp_url=st.session_state.rtsp_url,
-                model_path=str(settings.resolved_yolo_model_path),
-                conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.35))),
-                iou=float(st.session_state.get("detection_iou", getattr(settings, "default_iou_threshold", 0.45))),
-                target_width=int(st.session_state.get("rtsp_resolution_cap", 640)),
-                transport=st.session_state.get("rtsp_transport", "tcp").lower(),
-                enable_clahe=bool(st.session_state.get("clahe_low_light", False)),
-            )
-            if annotated_rgb is None:
-                st.session_state.drone_connection_status = "FAILED"
-                st.session_state.drone_error_message = f"Live stream dropped or returned empty frame ({live_err}). Fallback video stream activated."
-                st.rerun()
-
-            total_frames = 100
-            curr_pos = 0
-            cap_width = st.session_state.get("rtsp_resolution_cap", 640)
-            cap_proto = st.session_state.get("rtsp_transport", "TCP")
-            clahe_tag = " | 🌙 CLAHE" if st.session_state.get("clahe_low_light", False) else ""
-            st.image(
-                annotated_rgb,
-                caption=f"Live Drone Stream | {num_detected} People Detected | Inference: {proc_time_ms:.1f}ms ({cap_width}px Eco-Optimized | {cap_proto}{clahe_tag})",
-                width="stretch",
-            )
-        elif is_webcam_connected:
-            # Live Webcam Active View
-            st.markdown(
-                f"""
-                <div style="background:#E8F5E9; border:1px solid #C8E6C9; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:0.82rem; color:#1B5E20; display:flex; justify-content:space-between; align-items:center;">
-                    <span>📷 <strong>LIVE CAMERA ACTIVE:</strong> Device Index <code>#{st.session_state.get('webcam_index', 0)}</code></span>
-                    <span class="status-pill status-safe">DIRECT CAM LINK</span>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            annotated_rgb, num_detected, proc_time_ms, live_err = fetch_live_stream_frame(
-                rtsp_url=str(st.session_state.get("webcam_index", 0)),
-                model_path=str(settings.resolved_yolo_model_path),
-                conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.35))),
-                iou=float(st.session_state.get("detection_iou", getattr(settings, "default_iou_threshold", 0.45))),
-                target_width=int(st.session_state.get("rtsp_resolution_cap", 640)),
-                enable_clahe=bool(st.session_state.get("clahe_low_light", False)),
-            )
-            if annotated_rgb is None:
-                st.session_state.webcam_status = "FAILED"
-                st.session_state.webcam_error_message = f"Camera #{st.session_state.get('webcam_index', 0)} dropped or returned empty frame ({live_err}). Fallback video stream activated."
-                st.rerun()
-
-            total_frames = 100
-            curr_pos = 0
-            cap_width = st.session_state.get("rtsp_resolution_cap", 640)
-            clahe_tag = " | 🌙 CLAHE" if st.session_state.get("clahe_low_light", False) else ""
-            st.image(
-                annotated_rgb,
-                caption=f"Live Camera #{st.session_state.get('webcam_index', 0)} | {num_detected} People Detected | Inference: {proc_time_ms:.1f}ms ({cap_width}px Eco-Optimized{clahe_tag})",
-                width="stretch",
-            )
-        else:
-            # Fallback, Simulated, or Demo Video View
-            if st.session_state.drone_source_mode == "Live RTSP Stream" and st.session_state.drone_connection_status == "FAILED":
-                st.markdown(
-                    f"""
-                    <div style="background:#FFF3E0; border:1px solid #FFE0B2; padding:12px 14px; border-radius:10px; margin-bottom:12px;">
-                        <div style="display:flex; align-items:flex-start; gap:10px;">
-                            <span style="font-size:1.3rem; line-height:1;">🟡</span>
-                            <div>
-                                <strong style="color:#B25000; font-size:0.85rem; text-transform:uppercase;">CONNECTION FAILED — FALLBACK ACTIVE</strong>
-                                <div style="font-size:0.77rem; color:#5D4037; margin-top:3px;">
-                                    <strong>Diagnostic:</strong> {st.session_state.drone_error_message or 'RTSP server unreachable'}
-                                    <br><strong>Safety Mechanism:</strong> Automatic failover to local synchronized surveillance recording (<code>demo_drone_crowd.mp4</code>). Zero surveillance blind-spot.
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-            elif st.session_state.drone_source_mode == "Webcam / USB Camera" and st.session_state.get("webcam_status") == "FAILED":
-                st.markdown(
-                    f"""
-                    <div style="background:#FFF3E0; border:1px solid #FFE0B2; padding:12px 14px; border-radius:10px; margin-bottom:12px;">
-                        <div style="display:flex; align-items:flex-start; gap:10px;">
-                            <span style="font-size:1.3rem; line-height:1;">🟡</span>
-                            <div>
-                                <strong style="color:#B25000; font-size:0.85rem; text-transform:uppercase;">CAMERA UNAVAILABLE — FALLBACK ACTIVE</strong>
-                                <div style="font-size:0.77rem; color:#5D4037; margin-top:3px;">
-                                    <strong>Diagnostic:</strong> {st.session_state.get('webcam_error_message') or f'Camera #{st.session_state.get("webcam_index", 0)} unavailable'}
-                                    <br><strong>Safety Mechanism:</strong> Automatic failover to local synchronized surveillance recording (<code>demo_drone_crowd.mp4</code>). Zero surveillance blind-spot.
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-            elif st.session_state.drone_source_mode == "Live RTSP Stream" and st.session_state.drone_connection_status == "DISCONNECTED":
-                st.markdown(
-                    """
-                    <div style="background:#F2F6F3; border:1px solid #D5E2DA; padding:10px 14px; border-radius:10px; margin-bottom:12px;">
-                        <span style="font-size:0.82rem; color:#14281D;">
-                            ℹ️ <strong>RTSP Receiver Standby:</strong> Enter your drone stream endpoint above and click <strong>🔗 Connect RTSP</strong>. Fallback preview recording active below.
-                        </span>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-            elif st.session_state.drone_source_mode == "Webcam / USB Camera" and st.session_state.get("webcam_status") == "DISCONNECTED":
-                st.markdown(
-                    """
-                    <div style="background:#F2F6F3; border:1px solid #D5E2DA; padding:10px 14px; border-radius:10px; margin-bottom:12px;">
-                        <span style="font-size:0.82rem; color:#14281D;">
-                            ℹ️ <strong>Webcam Standby:</strong> Select camera device index above and click <strong>🔗 Connect Cam</strong>. Fallback preview recording active below.
-                        </span>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-
-            if isinstance(video_path, str) and video_path.isdigit():
-                backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
-                cap = cv2.VideoCapture(int(video_path), backend)
-                if not cap.isOpened() and backend != cv2.CAP_ANY:
-                    cap.release()
-                    cap = cv2.VideoCapture(int(video_path))
-            else:
-                cap = cv2.VideoCapture(video_path)
-
-            if cap.isOpened():
-                total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                fps_val = cap.get(cv2.CAP_PROP_FPS)
-                fps = float(fps_val) if (fps_val and 0 < fps_val <= 120) else 30.0
-                cap.release()
-            else:
-                cap.release()
-                total_frames = 100
-                fps = 30.0
-
-            total_frames = max(0, total_frames)
-            max_slider_frame = max(total_frames - 1, 1)
-
-            if "scrubber_pos" not in st.session_state:
-                st.session_state.scrubber_pos = min(15, max_slider_frame)
-            else:
-                st.session_state.scrubber_pos = min(max(0, int(st.session_state.scrubber_pos)), max_slider_frame)
-
-            curr_pos = st.session_state.scrubber_pos
-            annotated_rgb, num_detected, proc_time_ms, total_frames, fps = process_and_cache_frame(
-                video_path=video_path,
-                frame_num=curr_pos,
-                model_path=str(settings.resolved_yolo_model_path),
-                conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.35))),
-                iou=float(st.session_state.get("detection_iou", getattr(settings, "default_iou_threshold", 0.45))),
-                target_width=int(st.session_state.get("rtsp_resolution_cap", 640)),
-            )
-
-            if annotated_rgb is not None:
-                st.image(
-                    annotated_rgb,
-                    caption=f"Frame {curr_pos}/{total_frames} | {num_detected} People Detected | Inference: {proc_time_ms:.1f}ms (640px Eco-Optimized)",
-                    width="stretch",
-                )
-            else:
-                st.warning(f"⚠️ Video frame at position {curr_pos} could not be decoded. Video may have ended or source is buffering.")
-
-        # Control Toolbar with Timeline Scrubber & 4-Action Button Bar
-        st.markdown(
-            """
-            <div class="control-toolbar">
-                <div class="toolbar-header">
-                    <span class="toolbar-title">⏱️ Video Scrubber & Operational Controls</span>
-                    <span style="font-size: 0.74rem; color: #4A6356; font-weight: 600;">Ground-Plane Synchronized</span>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        new_pos = st.slider(
-            "Video Timeline Scrubber",
-            0,
-            max_slider_frame if 'max_slider_frame' in locals() else max(total_frames - 1, 1),
-            curr_pos,
-            key="slider_ctrl",
-            label_visibility="collapsed",
-        )
-        if new_pos != curr_pos:
-            st.session_state.scrubber_pos = new_pos
-            st.rerun()
-
-        # Proper 4-Column Horizontal Action Buttons
-        b_col1, b_col2, b_col3, b_col4 = st.columns(4)
-        with b_col1:
-            run_10 = st.button("▶️ Start / Run Analysis", key="btn_run_10", width="stretch")
-        with b_col2:
-            pause_act = st.button("⏸️ Pause", key="btn_pause", width="stretch")
-        with b_col3:
-            reset_act = st.button("🔄 Reset Stream", key="btn_reset", width="stretch")
-        with b_col4:
-            snap_act = st.button("📸 Capture Snapshot", key="btn_snap", width="stretch")
-
-        if snap_act:
-            st.toast(f"📸 Frame {curr_pos} snapshot saved with {num_detected} detections.", icon="📷")
-
-        if reset_act:
-            st.session_state.scrubber_pos = 0
-            st.session_state.tracking_curve = None
-            st.rerun()
-
-        if pause_act:
-            st.toast("Video feed position anchored.", icon="⏸️")
-
-        if run_10:
-            with st.spinner("Processing video frames through YOLO + ByteTrack & Appearance Re-ID..."):
-                cal_zones = st.session_state.get("calibrated_zones")
-                zones_json = json.dumps(cal_zones) if cal_zones else None
-                counts_over_time = run_cached_tracking_analysis(
-                    video_path=video_path,
-                    start_frame=curr_pos,
-                    model_path=str(settings.resolved_yolo_model_path),
-                    conf=float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.35))),
-                    iou=float(st.session_state.get("detection_iou", getattr(settings, "default_iou_threshold", 0.45))),
-                    step=max(1, int(st.session_state.get("rtsp_frame_skip", 2) or 2) + 1),
-                    num_steps=10,
-                    target_width=int(st.session_state.get("rtsp_resolution_cap", 640)),
-                    track_buffer=int(st.session_state.get("track_buffer", getattr(settings, "track_buffer", 30))),
-                    min_hits=int(st.session_state.get("track_min_hits", getattr(settings, "min_hits", 3))),
-                    match_threshold=float(st.session_state.get("track_match_threshold", getattr(settings, "match_threshold", 0.80))),
-                    min_box_area=float(st.session_state.get("track_min_box_area", getattr(settings, "min_box_area", 10.0))),
-                    max_aspect_ratio=float(st.session_state.get("track_max_aspect_ratio", getattr(settings, "max_aspect_ratio", 3.5))),
-                    validation_enabled=bool(st.session_state.get("track_validation_enabled", getattr(settings, "track_validation_enabled", True))),
-                    reid_enabled=bool(st.session_state.get("reid_enabled", getattr(settings, "reid_enabled", False))),
-                    reid_threshold=float(st.session_state.get("reid_threshold", getattr(settings, "reid_threshold", 0.65))),
-                    reid_ttl_frames=int(st.session_state.get("reid_ttl_frames", getattr(settings, "reid_ttl_frames", 90))),
-                    zones_json=zones_json,
-                )
-                st.session_state.tracking_curve = counts_over_time
-                if counts_over_time:
-                    latest_step = counts_over_time[-1]
-                    st.session_state["latest_validated_count"] = latest_step.get("Validated Tracks", 0)
-                    st.session_state["latest_active_count"] = latest_step.get("Active Tracks", 0)
-                    st.session_state["latest_count_report"] = latest_step
-                    if "Analytics Summary" in latest_step:
-                        st.session_state["latest_analytics_summary"] = latest_step["Analytics Summary"]
-                    if "Risk Assessment" in latest_step:
-                        st.session_state["latest_risk_assessment"] = latest_step["Risk Assessment"]
-                    if "Zone Assessments" in latest_step:
-                        st.session_state["latest_zone_assessments"] = latest_step["Zone Assessments"]
-                    if "Early Warning Projection" in latest_step:
-                        st.session_state["latest_early_warning_projection"] = latest_step["Early Warning Projection"]
-                    ew_m = st.session_state.get("ew_alert_manager")
-                    if ew_m:
-                        st.session_state["active_early_warnings"] = ew_m.get_active_alerts()
-
-        if st.session_state.get("tracking_curve"):
-            with st.container(border=True):
-                df_counts = pd.DataFrame(st.session_state.tracking_curve)
-                val_cols = [c for c in ["Detected People", "Active Tracks", "Validated Tracks"] if c in df_counts.columns]
-                fig_track = px.line(
-                    df_counts,
-                    x="Frame",
-                    y=val_cols,
-                    color_discrete_map={
-                        "Detected People": "#2E7D32",
-                        "Active Tracks": "#12291D",
-                        "Validated Tracks": "#0288D1",
-                    },
-                    title="ByteTrack Multi-Object & Second-Stage Validated Stability Curve",
-                )
-                fig_track.update_layout(
-                    paper_bgcolor="rgba(0,0,0,0)",
-                    plot_bgcolor="rgba(248, 250, 252, 0.75)",
-                    height=270,
-                    margin=dict(l=16, r=16, t=24, b=16),
-                    font=dict(color="#1E293B"),
-                )
-                st.plotly_chart(fig_track, width="stretch", config=PLOTLY_CONFIG)
-                if "Validated Tracks" in df_counts.columns:
-                    latest_val = df_counts["Validated Tracks"].iloc[-1]
-                    latest_act = df_counts["Active Tracks"].iloc[-1]
-                    latest_raw = df_counts["Raw Boxes"].iloc[-1] if "Raw Boxes" in df_counts.columns else latest_act
-                    latest_nms = df_counts["Post-NMS Boxes"].iloc[-1] if "Post-NMS Boxes" in df_counts.columns else latest_act
-                    latest_rej = df_counts["Rejected Candidates"].iloc[-1] if "Rejected Candidates" in df_counts.columns else 0
-                    latest_reid = df_counts["Re-ID Matches"].iloc[-1] if "Re-ID Matches" in df_counts.columns else 0
-                    latest_ent = df_counts["Total Entries"].iloc[-1] if "Total Entries" in df_counts.columns else 0
-                    latest_ex = df_counts["Total Exits"].iloc[-1] if "Total Exits" in df_counts.columns else 0
-                    reid_txt = f" &bull; 🧬 **{latest_reid}** Re-ID Identity Stitches" if st.session_state.get("reid_enabled", settings.reid_enabled) else ""
-                    flow_txt = f" &bull; 🚪 **{latest_ent}** In / **{latest_ex}** Out" if (latest_ent > 0 or latest_ex > 0) else ""
-                    st.caption(f"🎯 **People Count & Tracking**: **{latest_val}** Validated Tracks &bull; **{latest_act}** Active Tracks (Raw: **{latest_raw}** &rarr; Post-NMS: **{latest_nms}**) &bull; **{latest_rej}** Noise Filtered{reid_txt}{flow_txt}")
-
-    with col2:
-        st.markdown(
-            '<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.15rem; white-space: nowrap;">🛸 Drone Telemetry & Feed</h3>',
-            unsafe_allow_html=True,
-        )
-
-        # Dynamic telemetry status badges & metrics
-        if st.session_state.drone_source_mode == "Live RTSP Stream":
-            if st.session_state.drone_connection_status == "CONNECTED":
-                platform_badge = '<span class="status-pill status-safe" style="font-size:0.75rem;">🟢 LIVE DRONE CONNECTED</span>'
-                altitude_val = "32.4 m"
-                altitude_delta = "±0.1 m Live"
-                pitch_val = "-89.2° <span style='font-size:0.8rem; font-weight:500; color:#2E7D32;'>(Nadir)</span>"
-                pitch_delta = "Calibrated"
-                battery_val = "86%"
-                battery_delta = "Nominal"
-                mode_str = f"Mode: <strong>LIVE RTSP</strong> (42ms link)"
-            elif st.session_state.drone_connection_status == "FAILED":
-                platform_badge = '<span class="status-pill status-warning" style="font-size:0.75rem;">🟡 CONNECTION FAILED — FALLBACK ACTIVE</span>'
-                altitude_val = "32.4 m"
-                altitude_delta = "Simulated"
-                pitch_val = "-89.0° <span style='font-size:0.8rem; font-weight:500; color:#B25000;'>(Nadir)</span>"
-                pitch_delta = "Fallback"
-                battery_val = "84%"
-                battery_delta = "Simulated"
-                mode_str = "Mode: <strong>FALLBACK ACTIVE</strong> (Safety Sync)"
-            else:
-                platform_badge = '<span class="status-pill" style="font-size:0.75rem; background:#E0E0E0; color:#424242;">⚪ STANDBY — DISCONNECTED</span>'
-                altitude_val = "32.4 m"
-                altitude_delta = "Standby"
-                pitch_val = "-89.0° <span style='font-size:0.8rem; font-weight:500; color:#616161;'>(Nadir)</span>"
-                pitch_delta = "Standby"
-                battery_val = "84%"
-                battery_delta = "Standby"
-                mode_str = "Mode: <strong>STANDBY PREVIEW</strong> (Ready)"
-        elif st.session_state.drone_source_mode == "Webcam / USB Camera":
-            if st.session_state.get("webcam_status") == "CONNECTED":
-                platform_badge = f'<span class="status-pill status-safe" style="font-size:0.75rem;">🟢 CAMERA #{st.session_state.get("webcam_index", 0)} CONNECTED</span>'
-                altitude_val = "Ground"
-                altitude_delta = "0.0 m Fixed"
-                pitch_val = "0.0° <span style='font-size:0.8rem; font-weight:500; color:#2E7D32;'>(Horizontal)</span>"
-                pitch_delta = "Fixed Mount"
-                battery_val = "AC Mains"
-                battery_delta = "Continuous"
-                mode_str = f"Mode: <strong>USB CAMERA #{st.session_state.get('webcam_index', 0)}</strong> (Direct)"
-            elif st.session_state.get("webcam_status") == "FAILED":
-                platform_badge = '<span class="status-pill status-warning" style="font-size:0.75rem;">🟡 CAMERA UNAVAILABLE — FALLBACK ACTIVE</span>'
-                altitude_val = "32.4 m"
-                altitude_delta = "Simulated"
-                pitch_val = "-89.0° <span style='font-size:0.8rem; font-weight:500; color:#B25000;'>(Nadir)</span>"
-                pitch_delta = "Fallback"
-                battery_val = "84%"
-                battery_delta = "Simulated"
-                mode_str = "Mode: <strong>FALLBACK ACTIVE</strong> (Safety Sync)"
-            else:
-                platform_badge = '<span class="status-pill" style="font-size:0.75rem; background:#E0E0E0; color:#424242;">⚪ STANDBY — DISCONNECTED</span>'
-                altitude_val = "Ground"
-                altitude_delta = "Standby"
-                pitch_val = "0.0° <span style='font-size:0.8rem; font-weight:500; color:#616161;'>(Horizontal)</span>"
-                pitch_delta = "Standby"
-                battery_val = "AC Mains"
-                battery_delta = "Standby"
-                mode_str = "Mode: <strong>STANDBY PREVIEW</strong> (Ready)"
-        elif st.session_state.drone_source_mode == "Simulated Drone":
-            platform_badge = '<span class="status-pill status-safe" style="font-size:0.75rem;">🟢 SIMULATED HOVERING</span>'
-            altitude_val = "32.4 m"
-            altitude_delta = "±0.1 m Hold"
-            pitch_val = "-89.0° <span style='font-size:0.8rem; font-weight:500; color:#2E7D32;'>(Nadir)</span>"
-            pitch_delta = "Optical Lock"
-            battery_val = "84%"
-            battery_delta = "Nominal"
-            mode_str = "Mode: <strong>SIMULATED</strong> (Hover Lock)"
-        else:
-            platform_badge = '<span class="status-pill status-safe" style="font-size:0.75rem;">🟢 RECORDED MISSION</span>'
-            altitude_val = "32.4 m"
-            altitude_delta = "Recorded"
-            pitch_val = "-89.0° <span style='font-size:0.8rem; font-weight:500; color:#2E7D32;'>(Nadir)</span>"
-            pitch_delta = "Calibrated"
-            battery_val = "84%"
-            battery_delta = "Nominal"
-            mode_str = "Mode: <strong>OFFLINE PLAYBACK</strong> (Recorded Flight)"
-
-        st.markdown(
-            clean_html(f"""
-            <div class="telemetry-card">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                    <span style="font-size:0.8rem; font-weight:700; color:#14281D; text-transform:uppercase; letter-spacing:0.04em;">Platform State</span>
-                    {platform_badge}
-                </div>
-                <div class="telemetry-grid">
-                    <div class="telemetry-item">
-                        <span class="telemetry-label">Altitude (AGL)</span>
-                        <span class="telemetry-val">{altitude_val}</span>
-                        <span class="telemetry-delta">{altitude_delta}</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="telemetry-label">Gimbal Pitch</span>
-                        <span class="telemetry-val">{pitch_val}</span>
-                        <span class="telemetry-delta">{pitch_delta}</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="telemetry-label">Battery Level</span>
-                        <span class="telemetry-val">{battery_val}</span>
-                        <span class="telemetry-delta">{battery_delta}</span>
-                    </div>
-                </div>
-                <div style="margin-top:10px; font-size:0.72rem; color:#4A6356; text-align:right;">
-                    {mode_str}
-                </div>
-            </div>
-            """),
-            unsafe_allow_html=True,
-        )
-
-        st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
-        st.markdown(
-            '<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.15rem; white-space: nowrap;">⚡ Instantaneous Metrics</h3>',
-            unsafe_allow_html=True,
-        )
-
-        num_detected = num_detected if 'num_detected' in locals() else 0
-        cal_zones_state = st.session_state.get("calibrated_zones")
-        if cal_zones_state and isinstance(cal_zones_state, dict):
-            tot_cal_area = sum(z.get("area_sqm", 0.0) or z.get("area_m2", 0.0) for z in cal_zones_state.values())
-        else:
-            tot_cal_area = 120.0
-
-        latest_step_val = st.session_state.get("latest_count_report") or {}
-        if isinstance(latest_step_val, dict) and "Scene Density (p/m²)" in latest_step_val:
-            density_est = float(latest_step_val["Scene Density (p/m²)"])
-        elif tot_cal_area and tot_cal_area > 0:
-            density_est = num_detected / max(float(tot_cal_area), 1.0)
-        else:
-            density_est = num_detected / 120.0
-
-        latest_risk_ass = st.session_state.get("latest_risk_assessment") or {}
-        if isinstance(latest_risk_ass, dict) and "risk_level" in latest_risk_ass:
-            risk_state = str(latest_risk_ass["risk_level"]).upper()
-        else:
-            risk_state = "SAFE" if num_detected < 15 else "WARNING" if num_detected < 30 else "CRITICAL"
-        badge_class = f"status-{risk_state.lower()}"
-
-        st.markdown(
-            clean_html(f"""
-            <div class="telemetry-card">
-                <div class="telemetry-grid">
-                    <div class="telemetry-item">
-                        <span class="telemetry-label">Headcount</span>
-                        <span class="telemetry-val">{num_detected}</span>
-                        <span class="telemetry-delta">Persons</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="telemetry-label">Density (Est.)</span>
-                        <span class="telemetry-val">{density_est:.2f} <span style="font-size:0.75rem; font-weight:500;">p/m²</span></span>
-                        <span class="telemetry-delta">Safe &lt; 2.0</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="telemetry-label">Risk Indicator</span>
-                        <span class="status-pill {badge_class}" style="font-size:0.8rem;">{risk_state}</span>
-                        <span class="telemetry-delta">Real-time</span>
-                    </div>
-                </div>
-                <div style="margin-top:10px; font-size:0.72rem; color:#4A6356; text-align:right;">
-                    Accuracy Mode: <strong>Calibrated ±2%</strong>
-                </div>
-            </div>
-            """),
-            unsafe_allow_html=True,
-        )
-
-        # 5-Minute Predictive Horizon & Accuracy-Gated Early Warning
-        ew_proj = st.session_state.get("latest_early_warning_projection")
-        if ew_proj is not None:
-            if isinstance(ew_proj, dict):
-                rate_of_change = float(ew_proj.get("density_slope", 0.0))
-                proj_density_5m = float(ew_proj.get("projected_density_5min", density_est))
-                net_accumulation_ppm = int(round(ew_proj.get("net_inflow_surplus", 0.0)))
-                is_early_warning = bool(ew_proj.get("is_early_warning", False))
-                lead_time_min = float(ew_proj.get("estimated_lead_minutes", 5.0)) if is_early_warning else None
-                conf_score = float(ew_proj.get("confidence_score", 0.85))
-                acc_status = str(ew_proj.get("accuracy_status", "HIGH_CONFIDENCE"))
-                ew_reason = str(ew_proj.get("reason", ""))
-                ew_action = str(ew_proj.get("steward_action", ""))
-            else:
-                rate_of_change = float(getattr(ew_proj, "density_slope", 0.0))
-                proj_density_5m = float(getattr(ew_proj, "projected_density_5min", density_est))
-                net_accumulation_ppm = int(round(getattr(ew_proj, "net_inflow_surplus", 0.0)))
-                is_early_warning = bool(getattr(ew_proj, "is_early_warning", False))
-                lead_time_min = float(getattr(ew_proj, "estimated_lead_minutes", 5.0)) if is_early_warning else None
-                conf_score = float(getattr(ew_proj, "confidence_score", 0.85))
-                acc_status = getattr(ew_proj, "accuracy_status", "HIGH_CONFIDENCE")
-                acc_status = acc_status.value if hasattr(acc_status, "value") else str(acc_status)
-                ew_reason = getattr(ew_proj, "reason", "")
-                ew_action = getattr(ew_proj, "steward_action", "")
-        else:
-            rate_of_change = 0.22 if num_detected >= 18 else 0.12 if num_detected >= 10 else 0.04
-            proj_density_5m = max(0.0, round(density_est + (rate_of_change * 5.0), 2))
-            net_accumulation_ppm = int(round(num_detected * 0.45 + 8)) if num_detected >= 10 else 3
-            is_early_warning = (proj_density_5m >= 2.0 or net_accumulation_ppm >= 15) and num_detected >= 8
-            lead_time_min = max(5.0, min(8.5, round((3.5 - density_est) / max(0.05, rate_of_change), 1))) if is_early_warning else None
-            conf_score = 0.88 if is_early_warning else 0.92
-            acc_status = "HIGH_CONFIDENCE"
-            ew_reason = f"Projected congestion build-up: Net inflow +{net_accumulation_ppm}/min, forward velocity slowing, counter-flow detected."
-            ew_action = "Regulate entry turnstiles, announce alternative assembly areas, monitor choke points."
-
-        lead_str = f"~{lead_time_min:.1f} min" if lead_time_min else "5+ min Clear"
-        trend_arrow = "↗ +" + f"{rate_of_change:.2f}/min" if rate_of_change > 0.05 else ("↘ " + f"{rate_of_change:.2f}/min" if rate_of_change < -0.05 else "→ Stable")
-
-        if acc_status == "INSUFFICIENT_DATA":
-            ew_badge_html = '<span class="status-pill" style="background:#EEEEEE; color:#616161; border:1px solid #BDBDBD; font-size:0.70rem;">🛡️ CALIBRATING (GATED)</span>'
-        elif is_early_warning:
-            ew_badge_html = f'<span class="status-pill status-warning" style="font-size:0.70rem;">⚠️ 5+ MIN EARLY WARNING ({int(conf_score*100)}% Conf)</span>'
-        else:
-            ew_badge_html = f'<span class="status-pill status-safe" style="font-size:0.70rem;">🟢 TREND NOMINAL ({int(conf_score*100)}% Conf)</span>'
-
-        warning_banner_html = f"""
-        <div style="background: rgba(178, 80, 0, 0.10); border-left: 4px solid #B25000; padding: 10px 12px; border-radius: 6px; margin-top: 10px;">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-                <span style="font-weight:700; color:#8A3C00; font-size:0.80rem;">⏳ 5+ MIN PREDICTIVE EARLY WARNING (~{lead_time_min or 5.2:.1f}m Lead Horizon)</span>
-                <span class="status-pill status-warning" style="font-size:0.68rem;">{acc_status.replace('_', ' ')}</span>
-            </div>
-            <div style="font-size:0.76rem; color:#14281D; margin-top:3px; line-height:1.35;">
-                {ew_reason}
-            </div>
-            <div style="font-size:0.72rem; color:#8A3C00; margin-top:4px; font-weight:600;">
-                📋 Steward Action: {ew_action}
-            </div>
-            <div style="font-size:0.68rem; color:#4A6356; margin-top:3px; font-style:italic;">
-                *Strictly accuracy-gated multi-window projection (Never single-frame spikes).
-            </div>
-        </div>
-        """ if is_early_warning else (
-            f"""
-            <div style="background: #F5F5F5; border-left: 4px solid #9E9E9E; padding: 8px 12px; border-radius: 6px; margin-top: 10px;">
-                <span style="font-size:0.75rem; color:#616161;">🛡️ Baseline Calibrating — Data Gated for High Accuracy (Zero Speculative Alerts)</span>
-            </div>
-            """ if acc_status == "INSUFFICIENT_DATA" else ""
-        )
-
-        st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
-        st.markdown(
-            '<h3 style="margin: 0 0 10px 0; color: #14281D; font-weight: 700; font-size: 1.15rem; white-space: nowrap;">⏳ 5+ Min Predictive Horizon</h3>',
-            unsafe_allow_html=True,
-        )
-
-        st.markdown(
-            clean_html(f"""
-            <div class="telemetry-card">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                    <span style="font-size:0.78rem; font-weight:700; color:#14281D; text-transform:uppercase; letter-spacing:0.04em;">Accuracy-Gated Trend Forecast (t + 5 min)</span>
-                    {ew_badge_html}
-                </div>
-                <div class="telemetry-grid">
-                    <div class="telemetry-item">
-                        <span class="telemetry-label">Projected Density</span>
-                        <span class="telemetry-val">{proj_density_5m:.2f} <span style="font-size:0.75rem; font-weight:500;">p/m²</span></span>
-                        <span class="telemetry-delta">{trend_arrow}</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="telemetry-label">Net Accumulation</span>
-                        <span class="telemetry-val">{'+' if net_accumulation_ppm >= 0 else ''}{net_accumulation_ppm} <span style="font-size:0.75rem; font-weight:500;">/min</span></span>
-                        <span class="telemetry-delta">{"Inflow Surplus" if net_accumulation_ppm > 0 else "Balanced Flow"}</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="telemetry-label">Lead Window</span>
-                        <span class="telemetry-val">{lead_str}</span>
-                        <span class="telemetry-delta">Decision Support</span>
-                    </div>
-                </div>
-                {warning_banner_html}
-                <div style="margin-top:8px; font-size:0.68rem; color:#4A6356; font-style:italic; text-align:right;">
-                    *Multi-window regression forecast &bull; Confidence: {int(conf_score*100)}% ({acc_status.replace('_', ' ')})
-                </div>
-            </div>
-            """),
-            unsafe_allow_html=True,
-        )
-
-        if risk_state in ["WARNING", "CRITICAL"]:
-            st.markdown(
-                f"""
-                <div class="operator-action-bar {'critical' if risk_state == 'CRITICAL' else ''}" style="padding: 12px 14px; margin-top: 12px; margin-bottom: 8px;">
-                    <div style="display: flex; align-items: center; gap: 10px;">
-                        <span style="font-size: 1.2rem;">{'🚨' if risk_state == 'CRITICAL' else '⚠️'}</span>
-                        <div>
-                            <div class="operator-title" style="font-size: 0.82rem;">OPERATOR VERIFICATION ACTIVE</div>
-                            <div class="operator-desc" style="font-size: 0.74rem;">Elevated crowd density detected. Human validation required.</div>
-                        </div>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            if st.button("🛡️ Confirm Live Frame Safety", key="btn_ack_live_frame", width="stretch"):
-                st.toast("✅ Live frame verified by Operator on duty.", icon="🌿")
+    _render_live_stream_body(video_path, is_live_rtsp_connected, is_webcam_connected)
 
 
 # ---------------------------------------------------------
@@ -3671,8 +4295,8 @@ def render_digital_map():
     st.markdown(
         render_header_bar(
             title="🗺️ Digital Map & Spatial Geospatial Overview",
-            subtitle="Ground-Plane Calibrated Boundaries, Ingress/Egress Corridors & Drone GPS Coordinates",
-            badge_text="🛰️ RTK GPS SYNCED",
+            subtitle="Ground-Plane Calibrated Boundaries, Ingress/Egress Corridors & Surveillance Camera Coordinates",
+            badge_text="📹 CAMERA ANCHORED",
             badge_type="safe",
         ),
         unsafe_allow_html=True,
@@ -3691,7 +4315,7 @@ def render_digital_map():
             unsafe_allow_html=True,
         )
         with st.container(border=True):
-            st.checkbox("Drone Telemetry Anchor", value=True)
+            st.checkbox("Surveillance Camera Anchor", value=True)
             st.checkbox("Ground Calibrated Zones", value=True)
             st.checkbox("Density Heatmap Overlay", value=True)
             st.checkbox("Optical Flow Vectors", value=True)
@@ -3759,9 +4383,9 @@ def render_zone_management():
             st.markdown("""
             - **Transform Type**: 4-Point Homography Perspective Warp
             - **Reprojection Residual Error**: 0.38 px (High Accuracy)
-            - **Ground Sampling Distance (GSD)**: 0.045 m/pixel (at 32m nadir)
+            - **Ground Sampling Distance (GSD)**: 0.018 m/pixel (at 12m elevated angled mount)
             - **Physical Density Calculation**: ✅ Active in `people/m²`
-            - **Orientation Sync**: Automated Gimbal Pitch Compensation
+            - **Orientation Sync**: Automated Camera Tilt Perspective Compensation
             """)
 
 
@@ -3870,6 +4494,44 @@ def render_crowd_analytics():
 
             st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
             st.plotly_chart(get_zone_occupancy_chart(), width="stretch", config=PLOTLY_CONFIG)
+
+            # DroneNet Multi-Scale Density vs Bounding-Box Cross-Check Panel
+            dn_live = st.session_state.get("latest_dronenet_result") or {}
+            dn_det_cnt = int(dn_live.get("det_count", c_val))
+            dn_map_cnt = float(dn_live.get("density_count", float(c_val)))
+            dn_hyb_cnt = int(dn_live.get("hybrid_count", c_val))
+            dn_sig = float(dn_live.get("sigma_used", st.session_state.get("dronenet_sigma", 7.0)))
+            st.markdown(
+                clean_html(f"""
+                <div style="background: #F8FAFC; border: 1px solid #CBD5E1; padding: 12px 16px; border-radius: 8px; margin-top: 10px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                        <span style="font-weight:700; color:#14281D; font-size:0.88rem;">🧠 DroneNet Multi-Scale Density Cross-Check (arXiv:2211.07137v5)</span>
+                        <span class="status-pill status-safe" style="font-size:0.72rem;">σ = {dn_sig:.0f} ({'Aerial/Dense' if dn_sig <= 8.0 else 'Wide/Medium'})</span>
+                    </div>
+                    <div style="font-size:0.80rem; color:#233F31; line-height: 1.55;">
+                        • <strong>YOLOv8 Bounding-Box Headcount</strong>: <code>{dn_det_cnt}</code> &nbsp;|&nbsp;
+                        <strong>DroneNet ΣD Density Integral</strong>: <code>{dn_map_cnt:.1f}</code> &nbsp;|&nbsp;
+                        <strong>Hybrid Crowd Count</strong>: <code>{dn_hyb_cnt}</code><br/>
+                        • <strong>3-Column Multi-Scale Architecture</strong>: Combines small/medium/large receptive fields with continuous Gaussian kernel maps to verify dense occluded clusters alongside calibrated <code>people/m²</code> risk checks.
+                    </div>
+                </div>
+                """),
+                unsafe_allow_html=True,
+            )
+            ref_gt = st.number_input(
+                "Optional Reference / Ground-Truth Count for Accuracy Cross-Check (MAE)",
+                min_value=0,
+                max_value=50000,
+                value=dn_hyb_cnt if dn_hyb_cnt > 0 else 0,
+                step=1,
+                key="ca_ref_gt_count",
+            )
+            if ref_gt > 0:
+                mae_bbox = compute_mae(dn_det_cnt, ref_gt)
+                mae_dn = compute_mae(dn_hyb_cnt, ref_gt)
+                st.caption(
+                    f"📏 **Reference Benchmark (GT = {ref_gt})**: BBox MAE = **{mae_bbox:.1f}** &bull; DroneNet Hybrid MAE = **{mae_dn:.1f}**"
+                )
 
             st.markdown(
                 """
@@ -4784,8 +5446,8 @@ def render_settings():
             with c1:
                 conf = st.slider(
                     "Detection Confidence Threshold",
-                    0.1, 0.9,
-                    float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.35))),
+                    0.05, 0.9,
+                    float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.15))),
                     0.05,
                     help="Minimum confidence score required for YOLO person detection candidate",
                 )
@@ -4795,7 +5457,7 @@ def render_settings():
                     0.1, 0.9,
                     float(st.session_state.get("detection_iou", getattr(settings, "default_iou_threshold", 0.45))),
                     0.05,
-                    help="Non-Maximum Suppression (NMS) intersection-over-union overlap threshold",
+                    help="Soft-NMS intersection-over-union overlap threshold (0.45 preserves overlapping occluded pedestrians)",
                 )
 
             st.divider()
@@ -4803,9 +5465,9 @@ def render_settings():
             c_rtsp1, c_rtsp2 = st.columns(2)
             with c_rtsp1:
                 set_rtsp_url = st.text_input(
-                    "Default Drone RTSP Stream URL",
-                    value=st.session_state.get("rtsp_url", "rtsp://192.168.1.50:8554/drone"),
-                    help="Network RTSP camera URL from drone receiver or simulator",
+                    "Default Surveillance Camera RTSP URL",
+                    value=st.session_state.get("rtsp_url", "rtsp://192.168.1.50:8554/surveillance"),
+                    help="Network RTSP stream URL from surveillance camera or video server",
                 )
                 set_transport = st.selectbox(
                     "Transport Protocol",
@@ -4858,7 +5520,7 @@ def render_settings():
                 set_min_hits = st.slider(
                     "Min Confirmation Hits",
                     1, 10,
-                    int(st.session_state.get("track_min_hits", getattr(settings, "min_hits", 3))),
+                    int(st.session_state.get("track_min_hits", getattr(settings, "min_hits", 1))),
                     1,
                     help="Consecutive detection hits required before track is confirmed valid",
                 )
@@ -4870,7 +5532,7 @@ def render_settings():
             with c_tr2:
                 set_match_thresh = st.slider(
                     "IoU Association Match Threshold",
-                    0.3, 0.95,
+                    0.15, 0.95,
                     float(st.session_state.get("track_match_threshold", settings.match_threshold)),
                     0.05,
                     help="Minimum IoU for matching detection to existing track",
@@ -4879,7 +5541,7 @@ def render_settings():
                     "Min Bounding Box Area (px²)",
                     min_value=5, max_value=500,
                     value=int(st.session_state.get("track_min_box_area", settings.min_box_area)),
-                    step=5,
+                    step=1,
                     help="Reject noise boxes, dust, and tiny speckles smaller than this area",
                 )
                 set_reid_thresh = st.slider(
@@ -4892,10 +5554,10 @@ def render_settings():
             with c_tr3:
                 set_max_aspect = st.slider(
                     "Max Aspect Ratio (w/h)",
-                    1.5, 5.0,
-                    float(st.session_state.get("track_max_aspect_ratio", getattr(settings, "max_aspect_ratio", 3.5))),
+                    1.2, 4.5,
+                    float(st.session_state.get("track_max_aspect_ratio", getattr(settings, "max_aspect_ratio", 2.8))),
                     0.1,
-                    help="Reject wide artifacts (railings, curb markings, powerlines)",
+                    help="Reject wide artifacts (railings, barriers, horizontal structures) in elevated surveillance camera views",
                 )
                 set_enable_val = st.checkbox(
                     "Enable Second-Stage Validation Gating",

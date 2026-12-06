@@ -1,7 +1,7 @@
 """
 FastAPI Backend Application for SENTINEL.
 Provides complete REST API endpoints, WebSocket live telemetry streaming,
-and health/status monitoring for drone aerial crowd safety surveillance.
+and health/status monitoring for elevated surveillance camera crowd safety monitoring.
 """
 
 import sys
@@ -60,7 +60,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="SENTINEL API",
-    description="Eco-Friendly Public Safety & Drone Crowd Risk Detection Backend",
+    description="Eco-Friendly Public Safety & Surveillance Camera Crowd Risk Detection Backend",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -147,9 +147,9 @@ async def system_status():
 
     return {
         "status": "operational",
-        "system": "SENTINEL Drone Crowd Risk Command System",
+        "system": "SENTINEL Surveillance Camera Crowd Risk Command System",
         "version": "1.0.0",
-        "active_mode": "autonomous_aerial_surveillance",
+        "active_mode": "elevated_surveillance_camera",
         "cv_engine": {
             "model": "YOLOv8n",
             "tracker": "ByteTrack (Kalman Filter)",
@@ -159,10 +159,12 @@ async def system_status():
             "target_resolution": "640x360",
         },
         "telemetry_engine": {
-            "protocols": ["RTSP", "MAVLink UDP", "MockTelemetryProvider"],
+            "protocols": ["RTSP", "ONVIF/Stream Telemetry", "MockTelemetryProvider"],
             "status": "ready",
-            "altitude_agl_m": 32.4,
-            "gimbal_pitch_deg": -89.0,
+            "camera_mount_height_m": getattr(settings, "camera_mount_height_m", 12.0),
+            "camera_tilt_deg": getattr(settings, "camera_tilt_deg", -35.0),
+            "altitude_agl_m": getattr(settings, "camera_mount_height_m", 12.0),
+            "gimbal_pitch_deg": getattr(settings, "camera_tilt_deg", -35.0),
         },
         "risk_engine": {
             "factors": 5,

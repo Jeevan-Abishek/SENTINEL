@@ -9,7 +9,7 @@ for _p_dir in [str(_ws_root), str(_st_root)]:
         sys.path.insert(0, _p_dir)
 
 """
-SENTINEL — Live Optical & Drone Surveillance Page.
+SENTINEL — Live Optical & Surveillance Camera Page.
 """
 import streamlit as st
 try:
@@ -19,21 +19,28 @@ except ImportError:
 
 
 def render_live_monitoring_page():
-    try:
-        from dashboard.app import render_live_monitoring
-        render_live_monitoring()
-    except Exception:
-        st.markdown(
-            render_page_hero(
-                badge="Computer Vision Stream",
-                title="Live Optical & Aerial Drone Surveillance",
-                subtitle="Real-time YOLOv8-Nano INT8 person detection, bottom-center ground footprint localization, and trajectory velocity tracking.",
-                status_text="30 FPS • INT8 VECTORIZED",
-                status_type="safe",
-                image_url="crowd_drone.jpg",
-            ),
-            unsafe_allow_html=True,
-        )
+    last_err = None
+    for module_name in ("dashboard.app", "sentinel.dashboard.app"):
+        try:
+            mod = __import__(module_name, fromlist=["render_live_monitoring"])
+            mod.render_live_monitoring()
+            return
+        except Exception as exc:
+            last_err = exc
+
+    st.markdown(
+        render_page_hero(
+            badge="Computer Vision Stream",
+            title="Live Elevated Surveillance Camera Monitoring",
+            subtitle="Real-time YOLOv8-Nano INT8 person detection, bottom-center ground footprint localization, and trajectory velocity tracking.",
+            status_text="30 FPS • INT8 VECTORIZED",
+            status_type="safe",
+            image_url="crowd_drone.jpg",
+        ),
+        unsafe_allow_html=True,
+    )
+    if last_err is not None:
+        st.warning(f"Live monitoring stream unavailable: {last_err}")
 
 if __name__ == "__main__":
     try:

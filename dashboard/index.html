@@ -472,7 +472,7 @@
               <div class="mt-5 flex flex-wrap items-center gap-2.5">
                 <button onclick="switchTab('monitoring')" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition">
                   <i data-lucide="video" class="w-3.5 h-3.5"></i>
-                  Open Drone CV Stream
+                  Open Surveillance Camera Stream
                 </button>
                 <button onclick="switchTab('map')" class="px-3.5 py-2 rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 text-xs font-semibold flex items-center gap-1.5 transition">
                   <i data-lucide="compass" class="w-3.5 h-3.5 text-emerald-600"></i>
@@ -691,7 +691,7 @@
           <div class="editorial-hero rounded-2xl">
             <div class="p-6 lg:p-7 flex flex-col justify-center">
               <span class="text-[10.5px] font-bold uppercase tracking-wider text-emerald-700 mb-1">Computer Vision Inference Pipeline</span>
-              <h2 class="text-xl sm:text-2xl font-extrabold text-slate-900">Live Optical &amp; Aerial Drone Surveillance</h2>
+              <h2 class="text-xl sm:text-2xl font-extrabold text-slate-900">Live Elevated Surveillance Camera Feed</h2>
               <p class="text-[13px] text-slate-600 mt-1">Real-time YOLOv8-Nano person detection, ground-contact footprint projection, and trajectory tracking.</p>
             </div>
             <div class="editorial-hero-photo flex items-end justify-end p-4" style="background-image: url('https://images.unsplash.com/photo-1516450360452-9312f5e86fc7?auto=format&fit=crop&w=1400&q=85');">
@@ -708,7 +708,7 @@
               <span class="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 mr-1">Active Feed:</span>
               <button onclick="selectCamera('CAM-01 North Gate', 18, 1.80)" class="cam-pill px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white shadow-2xs transition">CAM-01 North Gate</button>
               <button onclick="selectCamera('CAM-02 Concourse', 12, 0.95)" class="cam-pill px-3 py-1.5 rounded-lg text-xs font-medium bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition">CAM-02 Concourse</button>
-              <button onclick="selectCamera('DRONE-04 Aerial', 24, 2.40)" class="cam-pill px-3 py-1.5 rounded-lg text-xs font-medium bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition">DRONE-04 Aerial</button>
+              <button onclick="selectCamera('CAM-03 Elevated Plaza', 24, 2.40)" class="cam-pill px-3 py-1.5 rounded-lg text-xs font-medium bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition">CAM-03 Elevated Plaza</button>
             </div>
             <div class="flex items-center gap-3 text-xs font-mono text-slate-600 tabular-nums">
               <span id="active-cam-label" class="font-bold text-emerald-700">CAM-01 North Gate</span>
@@ -768,10 +768,10 @@
               </div>
             </div>
 
-            <!-- Right 4 Cols: Live Drone / Edge GPU Telemetry Cards -->
+            <!-- Right 4 Cols: Live Surveillance Camera / Edge GPU Telemetry Cards -->
             <div class="saas-card rounded-2xl p-5 xl:col-span-4 flex flex-col justify-between">
               <div>
-                <h3 class="text-sm font-bold text-slate-900 mb-1">Drone &amp; Edge Telemetry</h3>
+                <h3 class="text-sm font-bold text-slate-900 mb-1">Surveillance Camera &amp; Edge Telemetry</h3>
                 <p class="text-xs text-slate-500 mb-4">Live sensor fusion &amp; hardware metrics</p>
 
                 <div class="divide-y divide-slate-200/70 border border-slate-200/80 rounded-xl bg-white/70 overflow-hidden text-xs">
@@ -788,12 +788,12 @@
                     <span id="cv-stat-velocity" class="font-mono font-semibold text-slate-900 tabular-nums">0.64 m/s</span>
                   </div>
                   <div class="px-3.5 py-2.5 flex items-center justify-between">
-                    <span class="text-slate-500 font-medium">Drone Altitude (AGL)</span>
-                    <span id="cv-stat-alt" class="font-mono font-semibold text-slate-900 tabular-nums">32.4 m</span>
+                    <span class="text-slate-500 font-medium">Camera Mount Height</span>
+                    <span id="cv-stat-alt" class="font-mono font-semibold text-slate-900 tabular-nums">12.0 m</span>
                   </div>
                   <div class="px-3.5 py-2.5 flex items-center justify-between">
-                    <span class="text-slate-500 font-medium">Gimbal Pitch / Yaw</span>
-                    <span id="cv-stat-gimbal" class="font-mono font-semibold text-slate-900 tabular-nums">-89.0° / 045°</span>
+                    <span class="text-slate-500 font-medium">Camera Tilt / Azimuth</span>
+                    <span id="cv-stat-gimbal" class="font-mono font-semibold text-slate-900 tabular-nums">-35.0° / 045°</span>
                   </div>
                   <div class="px-3.5 py-2.5 flex items-center justify-between">
                     <span class="text-slate-500 font-medium">Edge Inference Latency</span>
@@ -846,7 +846,7 @@
               </label>
               <label class="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer">
                 <input type="checkbox" checked onchange="toggleMapLayer('layer-drone', this.checked)" class="accent-emerald-600 rounded"/>
-                <span>Drone Telemetry Anchor</span>
+                <span>Surveillance Camera Anchor</span>
               </label>
             </div>
             <span class="text-xs font-mono text-slate-600 tabular-nums">WGS84: 12.97160°N, 77.59460°E • RTK FIXED</span>
@@ -914,11 +914,11 @@
                     <line x1="320" y1="268" x2="320" y2="308" stroke="#0284c7" stroke-width="2.2" marker-end="url(#vecArrowBlue)"/>
                   </g>
 
-                  <!-- Drone Position Anchor Layer -->
+                  <!-- Surveillance Camera Position Anchor Layer -->
                   <g id="layer-drone" transform="translate(245, 175)">
                     <circle cx="0" cy="0" r="14" fill="rgba(5, 150, 105, 0.22)"/>
                     <circle cx="0" cy="0" r="5.5" fill="#059669" stroke="#ffffff" stroke-width="2"/>
-                    <text x="12" y="4" fill="#064e3b" font-size="10" font-weight="700" font-family="JetBrains Mono">DRONE-04</text>
+                    <text x="12" y="4" fill="#064e3b" font-size="10" font-weight="700" font-family="JetBrains Mono">CAM-01</text>
                   </g>
                 </svg>
               </div>
@@ -1311,17 +1311,17 @@
                 <div>
                   <div class="flex justify-between text-xs font-semibold mb-1.5">
                     <span class="text-slate-700">Person Detection Confidence Threshold</span>
-                    <span id="set-conf-val" class="font-mono font-bold text-emerald-700 tabular-nums">0.50</span>
+                    <span id="set-conf-val" class="font-mono font-bold text-emerald-700 tabular-nums">0.25</span>
                   </div>
-                  <input id="set-conf-slider" type="range" min="0.20" max="0.90" step="0.05" value="0.50" oninput="document.getElementById('set-conf-val').textContent = parseFloat(this.value).toFixed(2)" class="w-full"/>
+                  <input id="set-conf-slider" type="range" min="0.10" max="0.90" step="0.05" value="0.25" oninput="document.getElementById('set-conf-val').textContent = parseFloat(this.value).toFixed(2)" class="w-full"/>
                 </div>
 
                 <div>
                   <div class="flex justify-between text-xs font-semibold mb-1.5">
                     <span class="text-slate-700">IoU Non-Maximum Suppression (NMS)</span>
-                    <span id="set-nms-val" class="font-mono font-bold text-emerald-700 tabular-nums">0.45</span>
+                    <span id="set-nms-val" class="font-mono font-bold text-emerald-700 tabular-nums">0.55</span>
                   </div>
-                  <input id="set-nms-slider" type="range" min="0.20" max="0.85" step="0.05" value="0.45" oninput="document.getElementById('set-nms-val').textContent = parseFloat(this.value).toFixed(2)" class="w-full"/>
+                  <input id="set-nms-slider" type="range" min="0.20" max="0.85" step="0.05" value="0.55" oninput="document.getElementById('set-nms-val').textContent = parseFloat(this.value).toFixed(2)" class="w-full"/>
                 </div>
 
                 <div class="pt-3 border-t border-slate-200/70 grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2276,11 +2276,13 @@
         }
       }
 
-      // 3. Drone Telemetry
+      // 3. Surveillance Camera Telemetry
       if (payload.drone_telemetry) {
         const dt = payload.drone_telemetry;
-        if (dt.altitude_agl_m) document.getElementById('cv-stat-alt').textContent = `${parseFloat(dt.altitude_agl_m).toFixed(1)} m`;
-        if (dt.gimbal_pitch_deg) document.getElementById('cv-stat-gimbal').textContent = `${dt.gimbal_pitch_deg.toFixed(1)}° / 045°`;
+        const hVal = dt.camera_mount_height_m || dt.altitude_agl_m;
+        const tVal = dt.camera_tilt_deg ?? dt.gimbal_pitch_deg;
+        if (hVal) document.getElementById('cv-stat-alt').textContent = `${parseFloat(hVal).toFixed(1)} m`;
+        if (tVal !== undefined && tVal !== null) document.getElementById('cv-stat-gimbal').textContent = `${parseFloat(tVal).toFixed(1)}° / 045°`;
         if (dt.link_latency_ms) {
           document.getElementById('cv-stat-latency').textContent = `${dt.link_latency_ms} ms`;
         }

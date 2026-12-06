@@ -80,8 +80,12 @@ class TestDetectorConfig:
     def test_default_config(self):
         config = DetectorConfig()
         assert config.model_path == "models/yolov8n.pt"
-        assert config.confidence_threshold == 0.5
-        assert config.iou_threshold == 0.45
+        assert config.confidence_threshold == 0.25
+        assert config.iou_threshold == 0.55
+        assert config.enable_aerial_slicing is True
+        assert config.aerial_confidence == 0.08
+        assert config.aerial_iou_threshold == 0.65
+        assert config.slicing_trigger_max_detections == 35
         assert config.device == "cpu"
         assert config.person_class_id == 0
 

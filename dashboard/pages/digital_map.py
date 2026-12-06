@@ -68,7 +68,7 @@ VENUE_PRESETS = {
         "lon": 77.5946,
         "zoom": 18,
         "radius_m": 160.0,
-        "drone_alt": 32.4,
+        "drone_alt": 12.0,
         "drone_heading": 45.0,
         "zones": [
             {
@@ -164,7 +164,7 @@ VENUE_PRESETS = {
         "lon": -0.2795,
         "zoom": 18,
         "radius_m": 180.0,
-        "drone_alt": 38.0,
+        "drone_alt": 14.0,
         "drone_heading": 90.0,
         "zones": [
             {
@@ -235,7 +235,7 @@ VENUE_PRESETS = {
         "lon": -122.4194,
         "zoom": 18,
         "radius_m": 150.0,
-        "drone_alt": 35.0,
+        "drone_alt": 11.5,
         "drone_heading": 0.0,
         "zones": [
             {
@@ -396,8 +396,8 @@ def render_digital_map_page(render_header_bar_fn=None):
             render_page_hero(
                 badge="Geospatial Topology",
                 title="Geospatial Map & Calibrated Topology",
-                subtitle="Ground-Plane Calibrated Boundaries, Ingress/Egress Corridors & Real-Time Drone Position Anchors",
-                status_text="RTK GPS SYNCED (±0.02m)",
+                subtitle="Ground-Plane Calibrated Boundaries, Ingress/Egress Corridors & Elevated Surveillance Camera Anchors",
+                status_text="CALIBRATED TOPOLOGY (±0.02m)",
                 status_type="safe",
                 image_url="crowd_overview.jpg",
             ),
@@ -407,8 +407,8 @@ def render_digital_map_page(render_header_bar_fn=None):
         st.markdown(
             render_header_bar_fn(
                 title="🗺️ Digital Map & Spatial Geospatial Overview",
-                subtitle="Ground-Plane Calibrated Boundaries, Ingress/Egress Corridors & Drone GPS Coordinates",
-                badge_text="🛰️ RTK GPS SYNCED (±0.02m)",
+                subtitle="Ground-Plane Calibrated Boundaries, Ingress/Egress Corridors & Surveillance Camera Coordinates",
+                badge_text="📹 CALIBRATED TOPOLOGY (±0.02m)",
                 badge_type="safe",
             ),
             unsafe_allow_html=True,
@@ -437,8 +437,8 @@ def render_digital_map_page(render_header_bar_fn=None):
 
     with ctrl_col3:
         drone_mode = st.selectbox(
-            "🛰️ Drone Position Anchor",
-            options=["Active Telemetry (Live)", "Nadir Hover (Center)", "Patrol Perimeter"],
+            "📹 Surveillance Camera Anchor",
+            options=["Active Telemetry (Live)", "Elevated Center Mount", "Wide-Angle Sector"],
             index=0,
             key="digital_map_drone_mode",
         )
@@ -451,7 +451,7 @@ def render_digital_map_page(render_header_bar_fn=None):
         with cust_c2:
             venue_lon = st.number_input("Venue Longitude (°E)", value=77.5946, format="%.5f", key="dm_cust_lon")
         with cust_c3:
-            venue_alt = st.number_input("Drone Altitude AGL (m)", value=32.0, min_value=5.0, max_value=120.0, key="dm_cust_alt")
+            venue_alt = st.number_input("Camera Mount Height (m)", value=12.0, min_value=3.0, max_value=60.0, key="dm_cust_alt")
         with cust_c4:
             venue_zoom = st.number_input("Map Zoom Level", value=18, min_value=14, max_value=20, key="dm_cust_zoom")
         venue_radius = 150.0
@@ -507,9 +507,9 @@ def render_digital_map_page(render_header_bar_fn=None):
             synced_zones.append(z_copy)
         zones_data = synced_zones
 
-    # Offset drone if in Patrol Perimeter mode
+    # Offset camera if in Wide-Angle Sector mode
     drone_heading: float = float(venue_heading) if "venue_heading" in locals() else 0.0
-    if drone_mode == "Patrol Perimeter":
+    if drone_mode in ("Wide-Angle Sector", "Patrol Perimeter"):
         drone_lat = venue_lat + (70.0 / 111139.0)
         drone_lon = venue_lon + (70.0 / (111139.0 * math.cos(math.radians(venue_lat))))
         drone_heading = 135.0
@@ -595,8 +595,8 @@ def render_digital_map_page(render_header_bar_fn=None):
                         padding: 8px 14px; font-size: 0.85rem; color: #0F172A; display: flex;
                         justify-content: space-between; align-items: center; flex-wrap: wrap; box-shadow: 0 2px 10px rgba(15,23,42,0.06);">
                 <div>📍 <b>Anchor:</b> {venue_lat:.5f}°N, {venue_lon:.5f}°E &nbsp;|&nbsp; <b>Zoom:</b> {venue_zoom}x</div>
-                <div>🛰️ <b>Drone AGL:</b> {venue_alt:.1f}m &nbsp;|&nbsp; <b>Heading:</b> {drone_heading:.0f}° &nbsp;|&nbsp; <b>Gimbal:</b> -90.0°</div>
-                <div>📡 <b>RTK Status:</b> <span style="color: #059669; font-weight: 700;">FIXED (19 Sats)</span></div>
+                <div>📹 <b>Mount Height:</b> {venue_alt:.1f}m &nbsp;|&nbsp; <b>Azimuth:</b> {drone_heading:.0f}° &nbsp;|&nbsp; <b>Camera Tilt:</b> -35.0°</div>
+                <div>📡 <b>Calibration:</b> <span style="color: #059669; font-weight: 700;">LOCKED (Elevated View)</span></div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -609,7 +609,7 @@ def render_digital_map_page(render_header_bar_fn=None):
             unsafe_allow_html=True,
         )
         with st.container(border=True):
-            st.checkbox("Drone Position & Heading Vector", value=True, key="layer_drone")
+            st.checkbox("Surveillance Camera Position & FOV", value=True, key="layer_drone")
             st.checkbox("Ground Calibrated Boundaries", value=True, key="layer_zones")
             st.checkbox("Real-Time Risk Level Coloring", value=True, key="layer_risk_color")
             st.checkbox("Crowd Optical Flow Vectors", value=True, key="layer_flow")

@@ -22,6 +22,7 @@ class TestYOLODetectionRealWeights:
             model_path="data/models/yolov8n.pt",
             confidence_threshold=0.3,
             iou_threshold=0.45,
+            enable_dense_slicing=False,
             device="cpu",
             classes=[0],  # Person class only
         )
@@ -127,6 +128,36 @@ class TestYOLODetectionRealWeights:
         assert result.post_nms_count > 0
         assert len(result.detections) == result.post_nms_count
         assert all(d.class_id == 0 for d in result.detections)
+
+    def test_elevated_surveillance_dense_crowd_merging(self):
+        """Verify dense-crowd slicing engages even when full-frame YOLO finds >0 foreground people."""
+        det = YOLODetector()  # Uses default elevated surveillance config
+        assert det.load_model() is True
+        assert det.config.confidence_threshold == 0.25
+        assert det.config.iou_threshold == 0.55
+
+        demo_video = Path("sentinel/data/sample_videos/demo_drone_crowd.mp4")
+        if not demo_video.exists():
+            demo_video = Path("data/sample_videos/demo_drone_crowd.mp4")
+        if demo_video.exists():
+            cap = cv2.VideoCapture(str(demo_video))
+            ret, frame = cap.read()
+            cap.release()
+            assert ret and frame is not None
+            res = det.detect(frame, DetectionContext(frame_number=1, original_frame_shape=frame.shape[:2]))
+            assert res.is_dense_slicing is True
+            assert res.person_count >= 10
+            assert res.post_nms_count == len(res.detections)
+
+        dense_img = Path("sentinel/data/sample_videos/uploads/frame_523.jpg")
+        if dense_img.exists():
+            img = cv2.imread(str(dense_img))
+            h, w = img.shape[:2]
+            scaled = cv2.resize(img, (640, int(round(h * 640 / w))), interpolation=cv2.INTER_AREA)
+            res_dense = det.detect(scaled, DetectionContext(frame_number=1, original_frame_shape=scaled.shape[:2]))
+            assert res_dense.is_dense_slicing is True
+            assert res_dense.person_count >= 100
+
 
 
 

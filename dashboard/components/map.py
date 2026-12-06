@@ -83,7 +83,7 @@ def render_vector_map(
     drone_telemetry: Optional[Dict[str, Any]] = None,
     height: int = 520,
 ) -> go.Figure:
-    """Render high-speed Plotly architectural vector map with calibrated zones and drone anchor."""
+    """Render high-speed Plotly architectural vector map with calibrated zones and surveillance camera anchor."""
     fig = go.Figure()
 
     status_colors = {
@@ -116,7 +116,7 @@ def render_vector_map(
             )
         )
 
-    # Add Drone Anchor
+    # Add Surveillance Camera Anchor
     drone_lat = drone_telemetry.get("lat", center_lat) if drone_telemetry else center_lat
     drone_lon = drone_telemetry.get("lon", center_lon) if drone_telemetry else center_lon
 
@@ -126,10 +126,10 @@ def render_vector_map(
             y=[drone_lat],
             mode="markers+text",
             marker=dict(symbol="cross", size=14, color="#059669", line=dict(color="#ffffff", width=2)),
-            text=["DRONE-04 [ACTIVE HOVER]"],
+            text=["SURV-CAM-01 [ELEVATED]"],
             textposition="top center",
             textfont=dict(family="JetBrains Mono, monospace", size=10, color="#047857"),
-            name="Drone Telemetry Anchor",
+            name="Surveillance Camera Anchor",
         )
     )
 

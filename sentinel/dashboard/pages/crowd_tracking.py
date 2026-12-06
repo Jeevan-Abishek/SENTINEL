@@ -38,15 +38,17 @@ def _load_cached_detector(model_path: str) -> YOLOPersonDetector:
     """Cache YOLO detector instance across Streamlit reruns."""
     cfg = DetectorConfig(
         model_path=model_path,
-        confidence_threshold=0.35,
-        iou_threshold=0.45,
+        confidence_threshold=0.25,
+        iou_threshold=0.55,
         device="cpu",
         classes=[0],
+        enable_dense_slicing=True,
         enable_aerial_slicing=True,
         aerial_confidence=0.08,
-        aerial_iou_threshold=0.60,
+        aerial_iou_threshold=0.65,
         aerial_tile_rows=4,
         aerial_tile_cols=6,
+        slicing_trigger_max_detections=35,
     )
     detector = YOLOPersonDetector(cfg)
     detector.load_model()
@@ -64,8 +66,8 @@ def _load_cached_tracker(
 ) -> Tracker:
     """Cache Tracker instance with configured validation and Re-ID parameters."""
     cfg = TrackerConfig(
-        track_thresh=0.20,
-        match_thresh=0.80,
+        track_thresh=0.10,
+        match_thresh=0.25,
         min_hits=min_hits,
         min_box_area=min_box_area,
         max_aspect_ratio=max_aspect_ratio,
@@ -106,25 +108,25 @@ def render_crowd_tracking_page():
                     "Temporal Confirmation (Hits)",
                     min_value=1,
                     max_value=6,
-                    value=3,
+                    value=2,
                     help="Consecutive detections required before a track candidate is promoted to validated.",
                 )
                 min_area = st.slider(
                     "Min Box Area (px²)",
                     min_value=5.0,
                     max_value=50.0,
-                    value=10.0,
-                    step=5.0,
-                    help="Rejects tiny dust or noise bounding boxes.",
+                    value=12.0,
+                    step=1.0,
+                    help="Rejects tiny dust or noise bounding boxes while keeping distant elevated pedestrians.",
                 )
             with c_b:
                 max_aspect = st.slider(
                     "Max Aspect Ratio (w/h)",
-                    min_value=2.0,
-                    max_value=5.0,
-                    value=3.5,
-                    step=0.25,
-                    help="Rejects horizontal structures, railings, or curbs.",
+                    min_value=1.5,
+                    max_value=4.0,
+                    value=2.2,
+                    step=0.1,
+                    help="Rejects wide horizontal structures, barriers, or railings in elevated surveillance camera views.",
                 )
                 max_jump = st.slider(
                     "Velocity Jump Gate (px/frame)",
@@ -168,7 +170,7 @@ def render_crowd_tracking_page():
 
     # 2. Interactive Video Tracking Benchmark
     with st.container(border=True):
-        st.subheader("🎯 Real-Time Drone Surveillance Tracking Benchmark")
+        st.subheader("🎯 Real-Time Surveillance Camera Tracking Benchmark")
 
         # Discover demo video
         video_path = str(settings.sample_videos_dir / "demo_drone_crowd.mp4")

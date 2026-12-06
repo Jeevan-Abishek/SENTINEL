@@ -81,6 +81,7 @@ class DetectionResult(BaseModel):
     raw_box_count: int = 0
     post_nms_count: int = 0
     is_aerial_slicing: bool = False
+    is_dense_slicing: bool = False
 
     @property
     def count(self) -> int:
@@ -144,7 +145,7 @@ class ModelInfo:
 
 class DetectorConfig(BaseModel):
     model_path: str = "models/yolov8n.pt"
-    confidence_threshold: float = 0.5
+    confidence_threshold: float = 0.15
     iou_threshold: float = 0.45
     device: str = "cpu"
     half_precision: bool = False
@@ -152,14 +153,27 @@ class DetectorConfig(BaseModel):
     person_class_id: int = 0
     person_class_name: str = "person"
     classes: list[int] = Field(default_factory=lambda: [0])
-    input_width: int = 640
-    input_height: int = 640
-    enable_aerial_slicing: bool = False
-    aerial_confidence: float = 0.08
-    aerial_iou_threshold: float = 0.60
+    input_width: int = 1280
+    input_height: int = 1280
+    full_frame_imgsz: int = 1280
+    # Multi-scale overlapping grid sliced inference for elevated/dense surveillance crowds
+    enable_dense_slicing: Optional[bool] = None
+    enable_aerial_slicing: bool = True
+    aerial_confidence: float = 0.07
+    aerial_iou_threshold: float = 0.45
     aerial_tile_rows: int = 4
     aerial_tile_cols: int = 6
-    aerial_overlap: float = 0.20
+    aerial_overlap: float = 0.28
+    slicing_trigger_max_detections: int = 1000
+    min_aspect_ratio: float = 0.12
+    max_aspect_ratio: float = 2.80
+    min_box_area: float = 10.0
+    max_tile_box_ratio: float = 0.55
+    max_frame_area_ratio: float = 0.025
+    use_soft_nms: bool = True
+    soft_nms_sigma: float = 0.45
+    auto_low_light_enhance: bool = True
+    low_light_luma_threshold: float = 95.0
     diagnostic_logging: bool = True
 
     model_config = ConfigDict(arbitrary_types_allowed=True)

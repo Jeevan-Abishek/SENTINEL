@@ -185,8 +185,9 @@ class ByteTrack:
                 lost_candidate_dets = np.vstack(all_lost_candidates) if len(all_lost_candidates) > 1 else all_lost_candidates[0]
                 lost_candidate_scores = np.concatenate(all_lost_candidate_scores) if len(all_lost_candidate_scores) > 1 else all_lost_candidate_scores[0]
                 iou_matrix = self._iou_matrix(lost_candidate_dets, self.lost_tracks)
+                lost_match_thresh = min(0.30, max(0.15, float(self.config.match_thresh)))
                 matches, unmatched_dets_lost, unmatched_tracks_lost = self._hungarian_match(
-                    iou_matrix, 0.5
+                    iou_matrix, lost_match_thresh
                 )
 
                 for det_idx, track_idx in matches:
@@ -452,7 +453,8 @@ class LightweightFallbackTracker:
                 unmatched_det_scores = valid_scores[unmatched_dets]
                 lost_boxes = np.array([t.get_state() for t in self.lost_tracks])
                 iou_mat_lost = ByteTrack._batch_iou(self, unmatched_det_boxes, lost_boxes)
-                matches_l, un_d_l, un_t_l = ByteTrack._greedy_match(iou_mat_lost, 0.5)
+                lost_match_thresh = min(0.30, max(0.15, float(self.config.match_thresh)))
+                matches_l, un_d_l, un_t_l = ByteTrack._greedy_match(iou_mat_lost, lost_match_thresh)
 
                 used_det_indices = set()
                 for d_sub_idx, l_idx in matches_l:

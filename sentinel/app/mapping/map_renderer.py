@@ -86,13 +86,13 @@ class MapRenderer:
         zones: Optional[List[Union[ZoneDefinition, Dict[str, Any]]]] = None,
         drone_lat: Optional[float] = None,
         drone_lon: Optional[float] = None,
-        drone_alt_m: float = 32.4,
+        drone_alt_m: float = 12.0,
         drone_heading_deg: float = 45.0,
         crowd_flows: Optional[List[Dict[str, Any]]] = None,
         show_heatmap: bool = False,
         heatmap_points: Optional[List[Tuple[float, float, float]]] = None,
     ) -> str:
-        """Render Folium interactive HTML map with zones, drone marker, and flow indicators.
+        """Render Folium interactive HTML map with zones, surveillance camera marker, and flow indicators.
         Safely falls back to an offline notice or Plotly HTML if network/tile fails.
         """
         try:
@@ -222,7 +222,7 @@ class MapRenderer:
         map_obj: folium.Map,
         drone_lat: float,
         drone_lon: float,
-        drone_alt_m: float = 32.4,
+        drone_alt_m: float = 12.0,
         heading_deg: float = 45.0,
     ) -> folium.Map:
         norm_d = normalize_coordinate((drone_lat, drone_lon), self.center_lat, self.center_lon)
@@ -230,23 +230,23 @@ class MapRenderer:
             drone_lat, drone_lon = norm_d
         else:
             drone_lat, drone_lon = self.center_lat, self.center_lon
-        """Add drone position marker and FOV orientation heading."""
+        """Add surveillance camera mount marker and FOV orientation heading."""
         popup_text = f"""
         <div style="font-family: system-ui, sans-serif; font-size: 13px; line-height: 1.4; color: #14281D;">
-            <b style="color: #2E7D32;">🛰️ SENTINEL Drone Alpha</b><br>
+            <b style="color: #2E7D32;">📹 SENTINEL Surveillance Camera 01</b><br>
             • Lat/Lon: {drone_lat:.6f}, {drone_lon:.6f}<br>
-            • Altitude (AGL): <b>{drone_alt_m:.1f}m</b><br>
-            • Heading: <b>{heading_deg:.0f}°</b><br>
-            • Gimbal Pitch: <b>-90.0° (Nadir)</b><br>
-            • RTK Status: <b>FIXED (±0.02m)</b>
+            • Mount Height: <b>{drone_alt_m:.1f}m</b><br>
+            • Azimuth: <b>{heading_deg:.0f}°</b><br>
+            • Camera Tilt: <b>-35.0° (Elevated Angled)</b><br>
+            • Position Lock: <b>CALIBRATED (±0.02m)</b>
         </div>
         """
-        # Main Drone Marker
+        # Main Surveillance Camera Marker
         folium.Marker(
             location=[drone_lat, drone_lon],
-            icon=folium.Icon(color="green", icon="plane", prefix="fa"),
+            icon=folium.Icon(color="green", icon="video-camera", prefix="fa"),
             popup=folium.Popup(popup_text, max_width=240),
-            tooltip=f"SENTINEL Drone (Altitude: {drone_alt_m:.1f}m AGL | Heading: {heading_deg:.0f}°)",
+            tooltip=f"SENTINEL Surveillance Camera (Height: {drone_alt_m:.1f}m | Azimuth: {heading_deg:.0f}°)",
         ).add_to(map_obj)
 
         # Heading vector line (~40m forward vector)
@@ -305,7 +305,7 @@ class MapRenderer:
         zones: Optional[List[Union[ZoneDefinition, Dict[str, Any]]]] = None,
         drone_lat: Optional[float] = None,
         drone_lon: Optional[float] = None,
-        drone_alt_m: float = 32.4,
+        drone_alt_m: float = 12.0,
         drone_heading_deg: float = 45.0,
         crowd_flows: Optional[List[Dict[str, Any]]] = None,
         width: Optional[int] = None,
@@ -448,18 +448,18 @@ class MapRenderer:
             )
         )
 
-        # Drone Center Icon
+        # Surveillance Camera Center Icon
         fig.add_trace(
             go.Scatter(
                 x=[d_lon],
                 y=[d_lat],
                 mode="markers+text",
                 marker=dict(size=14, color="#1E6B3B", symbol="cross", line=dict(color="#FFFFFF", width=2)),
-                text=["🛰️ DRONE"],
+                text=["📹 SURV-CAM-01"],
                 textposition="top center",
-                name="SENTINEL Drone",
+                name="Surveillance Camera",
                 hoverinfo="text",
-                hovertext=f"<b>SENTINEL Drone Alpha</b><br>Altitude: {drone_alt_m:.1f}m AGL<br>Heading: {drone_heading_deg:.0f}°<br>Lat: {d_lat:.6f}, Lon: {d_lon:.6f}",
+                hovertext=f"<b>SENTINEL Surveillance Camera 01</b><br>Mount Height: {drone_alt_m:.1f}m<br>Camera Tilt: -35.0° | Azimuth: {drone_heading_deg:.0f}°<br>Lat: {d_lat:.6f}, Lon: {d_lon:.6f}",
             )
         )
 

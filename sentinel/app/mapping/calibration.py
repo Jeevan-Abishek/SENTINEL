@@ -1,7 +1,7 @@
-"""Geospatial calibration for drone camera surveillance.
+"""Geospatial calibration for elevated/angled surveillance camera monitoring.
 
 Provides homography-based perspective transformation (mapping image pixels to real-world
-meters or GPS coordinates), altitude/FOV ground sampling distance (GSD) calculations,
+meters or GPS coordinates), mount-height/FOV ground sampling distance (GSD) calculations,
 2-point distance scale calibration, and local WGS84 GPS <-> metric coordinate projection.
 """
 
@@ -39,8 +39,8 @@ class CalibrationResult:
 
 @dataclass
 class CameraFOVParams:
-    """Drone camera sensor and optical characteristics."""
-    hfov_deg: float = 84.0  # Horizontal FOV (typical DJI wide camera)
+    """Elevated surveillance camera sensor and optical characteristics."""
+    hfov_deg: float = 84.0  # Horizontal FOV (wide-angle surveillance lens)
     vfov_deg: float = 56.0  # Vertical FOV
     image_width: int = 1920
     image_height: int = 1080
@@ -112,20 +112,20 @@ class GPSCoordinateConverter:
 
 
 class GroundResolutionCalculator:
-    """Calculates ground footprint and ground sampling distance (GSD) from drone altitude."""
+    """Calculates ground footprint and ground sampling distance (GSD) from camera mount height and tilt."""
 
     @staticmethod
     def calculate_gsd(
         altitude_m: float,
         params: Optional[CameraFOVParams] = None,
-        gimbal_pitch_deg: float = -90.0,
+        gimbal_pitch_deg: float = -35.0,
     ) -> GroundSamplingDistance:
-        """Compute ground resolution at nadir or oblique gimbal pitch.
+        """Compute ground resolution at elevated/angled or overhead camera tilt.
 
         Args:
-            altitude_m: Drone altitude above ground in meters.
+            altitude_m: Surveillance camera mount height above ground in meters.
             params: Camera optics parameters.
-            gimbal_pitch_deg: Gimbal angle (-90 is straight down nadir).
+            gimbal_pitch_deg: Camera tilt angle (-35.0 is typical elevated angled surveillance; -90.0 is straight down).
 
         Returns:
             GroundSamplingDistance object with meters-per-pixel and footprint metrics.
@@ -204,9 +204,9 @@ class ScaleCalibrator:
     def from_altitude(
         altitude_m: float,
         params: Optional[CameraFOVParams] = None,
-        gimbal_pitch_deg: float = -90.0,
+        gimbal_pitch_deg: float = -35.0,
     ) -> ScaleCalibrationResult:
-        """Computes scale factor from drone altitude (AGL) and camera optical FOV."""
+        """Computes scale factor from surveillance camera mount height (m) and optical FOV."""
         gsd = GroundResolutionCalculator.calculate_gsd(
             altitude_m,
             params=params,

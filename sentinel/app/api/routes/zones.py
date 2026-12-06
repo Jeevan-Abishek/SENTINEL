@@ -142,13 +142,16 @@ async def list_zones(event_id: Optional[str] = Query(None)):
 
 @router.get("/calibration/status")
 async def get_calibration_status():
-    """Returns ground-plane homography calibration status across active camera viewpoints."""
+    """Returns ground-plane homography calibration status across active surveillance camera viewpoints."""
     return {
         "status": "calibrated",
         "homography_matrix_defined": True,
-        "drone_optical_pitch_deg": -89.0,
-        "altitude_agl_m": 32.4,
-        "ground_resolution_cm_per_px": 2.4,
+        "camera_tilt_deg": -35.0,
+        "camera_mount_height_m": 12.0,
+        "perspective": "elevated_angled_surveillance_camera",
+        "drone_optical_pitch_deg": -35.0,
+        "altitude_agl_m": 12.0,
+        "ground_resolution_cm_per_px": 1.8,
         "accuracy_tolerance_pct": 2.0,
         "active_calibrated_zones": len(DEFAULT_CALIBRATED_ZONES),
     }

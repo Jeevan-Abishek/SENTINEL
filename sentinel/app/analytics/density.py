@@ -140,6 +140,21 @@ class DensityEstimator:
             self.analyzer.reset()
 
 
+from app.analytics.dronenet_density import (
+    DroneNetConfig,
+    DroneNetDensityEstimator,
+    DroneNetEstimationResult,
+    DroneNetMetricsResult,
+    colorize_density_map,
+    compute_game,
+    compute_mae,
+    compute_psnr,
+    compute_ssim,
+    evaluate_density_map,
+    generate_gaussian_density_map,
+)
+
+
 __all__ = [
     "DensityEstimator",
     "DensityAnalyzer",
@@ -147,4 +162,15 @@ __all__ = [
     "calculate_density_rate_of_change",
     "project_density_trend",
     "estimate_lead_time_to_threshold",
+    "DroneNetConfig",
+    "DroneNetDensityEstimator",
+    "DroneNetEstimationResult",
+    "DroneNetMetricsResult",
+    "generate_gaussian_density_map",
+    "evaluate_density_map",
+    "colorize_density_map",
+    "compute_mae",
+    "compute_game",
+    "compute_ssim",
+    "compute_psnr",
 ]

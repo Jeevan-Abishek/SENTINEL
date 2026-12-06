@@ -48,15 +48,19 @@ class Settings(BaseSettings):
     dashboard_host: str = "0.0.0.0"
     dashboard_port: int = 8501
 
-    # Video Processing
-    default_confidence_threshold: float = 0.5
+    # Video Processing & Elevated Surveillance Camera Detection Defaults
+    default_confidence_threshold: float = 0.15
     default_iou_threshold: float = 0.45
+    dense_crowd_slicing_enabled: bool = True
+    dense_crowd_confidence_threshold: float = 0.07
+    dense_crowd_iou_threshold: float = 0.45
+    dense_crowd_slicing_trigger_max: int = 1000
     max_detections_per_frame: int = 1000
     frame_skip: int = 1
-    processing_width: int = 640
-    processing_height: int = 640
-    clahe_enabled: bool = False
-    clahe_clip_limit: float = 2.0
+    processing_width: int = 1280
+    processing_height: int = 720
+    clahe_enabled: bool = True
+    clahe_clip_limit: float = 2.6
     clahe_grid_size: int = 8
 
     # YOLO Model
@@ -64,17 +68,19 @@ class Settings(BaseSettings):
     yolo_device: Literal["cpu", "cuda", "mps"] = "cpu"
     yolo_half_precision: bool = False
 
-    # Tracking
+    # Tracking & Second-Stage Validation (Elevated Surveillance Camera Defaults)
     tracker_type: Literal["bytetrack", "botsort", "lightweight"] = "bytetrack"
     track_buffer: int = 30
-    match_threshold: float = 0.8
+    track_thresh: float = 0.06
+    match_threshold: float = 0.20
     min_box_area: int = 10
-    max_box_area: float = 500000.0
-    min_hits: int = 3
+    max_box_area: float = 250000.0
+    min_hits: int = 1
     track_validation_enabled: bool = True
-    max_aspect_ratio: float = 3.5
-    min_aspect_ratio: float = 0.15
+    max_aspect_ratio: float = 2.8
+    min_aspect_ratio: float = 0.12
     max_velocity_jump: float = 150.0
+    min_track_confidence: float = 0.06
 
     # Re-ID (Fast Appearance Vectorized / Optional Model)
     reid_enabled: bool = False
@@ -106,7 +112,13 @@ class Settings(BaseSettings):
     alert_max_active: int = 100
     alert_sound_enabled: bool = True
 
-    # Drone (Mock for development)
+    # Surveillance Camera Perspective & Stream Defaults (Elevated / Angled)
+    camera_mount_height_m: float = 12.0
+    camera_tilt_deg: float = -35.0
+    surveillance_mock_mode: bool = True
+    surveillance_rtsp_url: Optional[str] = None
+    surveillance_telemetry_port: int = 14550
+    # Backward-compatible stream configuration aliases
     drone_mock_mode: bool = True
     drone_rtsp_url: Optional[str] = None
     drone_telemetry_port: int = 14550
@@ -138,6 +150,11 @@ class Settings(BaseSettings):
     def resolved_yolo_model_path(self) -> Path:
         path = Path(self.yolo_model_path)
         if not path.is_absolute():
+            # Prioritize fine-tuned DroneCrowd weights when using default YOLO model
+            if path.name in ("yolov8n.pt", "yolov8.pt", "yolo.pt", "yolov8n_dronecrowd.pt"):
+                dc_candidate = self.models_dir / "yolov8n_dronecrowd.pt"
+                if dc_candidate.exists():
+                    return dc_candidate
             candidate = self.models_dir / path.name
             if candidate.exists():
                 return candidate

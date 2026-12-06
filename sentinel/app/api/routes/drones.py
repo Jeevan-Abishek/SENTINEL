@@ -34,7 +34,7 @@ class DroneResponse(BaseModel):
 
 
 class DroneConnectRequest(BaseModel):
-    rtsp_url: str = "rtsp://192.168.1.50:8554/drone"
+    rtsp_url: str = "rtsp://192.168.1.50:8554/surveillance"
     telemetry_port: int = 14550
     mode: str = "rtsp"  # "rtsp" or "simulated"
 
@@ -59,9 +59,9 @@ DEFAULT_ACTIVE_DRONES = [
     {
         "id": "00000000-0000-0000-0000-000000000010",
         "event_id": "00000000-0000-0000-0000-000000000000",
-        "name": "SENTINEL Drone Alpha",
+        "name": "SENTINEL Surveillance Camera 01",
         "status": "connected",
-        "rtsp_url": "rtsp://192.168.1.50:8554/drone",
+        "rtsp_url": "rtsp://192.168.1.50:8554/surveillance",
         "telemetry_port": 14550,
         "last_seen": datetime.now(),
         "created_at": datetime.now(),
@@ -112,16 +112,16 @@ async def disconnect_drone_stream(req: Optional[DroneDisconnectRequest] = None):
 
 @router.get("/telemetry/live", response_model=DroneTelemetryResponse)
 async def get_live_drone_telemetry():
-    """Fetches real-time aerial telemetry (altitude AGL, gimbal angles, battery, GPS coordinates)."""
+    """Fetches real-time surveillance camera telemetry (mount height, tilt angle, power, GPS coordinates)."""
     return DroneTelemetryResponse(
-        altitude_agl_m=32.4,
-        gimbal_pitch_deg=-89.0,
+        altitude_agl_m=12.0,
+        gimbal_pitch_deg=-35.0,
         gimbal_roll_deg=0.0,
         gimbal_yaw_deg=45.0,
-        battery_pct=84.0,
-        gps={"latitude": 12.9716, "longitude": 77.5946, "altitude": 32.4},
-        status="hovering",
-        mode="autonomous_hover",
+        battery_pct=100.0,
+        gps={"latitude": 12.9716, "longitude": 77.5946, "altitude": 12.0},
+        status="active",
+        mode="elevated_surveillance_camera",
         timestamp=datetime.now(),
     )
 

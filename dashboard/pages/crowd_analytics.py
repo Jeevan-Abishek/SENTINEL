@@ -21,6 +21,11 @@ except ImportError:
     from sentinel.dashboard.components.widgets import render_page_hero, render_custom_kpi_card
     from sentinel.dashboard.components.charts import create_flow_trend_chart, create_movement_rose_chart
 
+try:
+    from app.analytics.dronenet_density import compute_mae
+except ImportError:
+    compute_mae = None
+
 
 def render_crowd_analytics_page():
     latest_report = st.session_state.get("latest_count_report") or {}
@@ -120,6 +125,23 @@ def render_crowd_analytics_page():
             st.caption("Polar frequency histogram of validated individual velocities.")
             fig_rose = create_movement_rose_chart(height=320)
             st.plotly_chart(fig_rose, width="stretch")
+
+    dn_live = st.session_state.get("latest_dronenet_result") or {}
+    dn_det = int(dn_live.get("det_count", c_val))
+    dn_sum = float(dn_live.get("density_count", float(c_val)))
+    dn_hyb = int(dn_live.get("hybrid_count", c_val))
+    dn_sig = float(dn_live.get("sigma_used", 7.0))
+    with st.container(border=True):
+        st.subheader("🧠 DroneNet Multi-Scale Density Map Cross-Check")
+        st.caption("Cross-validates bounding-box tracks against continuous 3-column multi-scale Gaussian density estimation (arXiv:2211.07137v5).")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("BBox Validated / Active", f"{dn_det}")
+        m2.metric("DroneNet ΣD Integral", f"{dn_sum:.1f}", delta=f"σ={dn_sig:.0f}")
+        m3.metric("Hybrid Crowd Count", f"{dn_hyb}")
+        if compute_mae is not None:
+            ref_val = st.number_input("Reference Ground-Truth Count (MAE)", min_value=0, max_value=50000, value=dn_hyb, step=1, key="ca_mod_ref_gt")
+            if ref_val > 0:
+                st.info(f"BBox MAE: **{compute_mae(dn_det, ref_val):.1f}** | DroneNet Hybrid MAE: **{compute_mae(dn_hyb, ref_val):.1f}**")
 
 if __name__ == "__main__":
     try:

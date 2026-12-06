@@ -14,6 +14,7 @@ class DetectionContext:
     scale_y: float = 1.0
     pad_left: int = 0
     pad_top: int = 0
+    dense_crowd_mode: bool = True
 
 
 class BaseDetector(ABC):

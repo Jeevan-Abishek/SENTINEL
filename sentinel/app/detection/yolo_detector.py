@@ -35,7 +35,7 @@ from app.config import settings
 
 
 class YOLODetector(BaseDetector):
-    """Ultralytics YOLO person detector optimized for real-time drone surveillance on CPU."""
+    """Ultralytics YOLO person detector optimized for real-time elevated surveillance camera feeds on CPU."""
 
     def __init__(self, config: Optional[DetectorConfig] = None):
         if config is None:
@@ -43,6 +43,11 @@ class YOLODetector(BaseDetector):
                 model_path=str(settings.resolved_yolo_model_path),
                 confidence_threshold=settings.default_confidence_threshold,
                 iou_threshold=settings.default_iou_threshold,
+                enable_dense_slicing=getattr(settings, "dense_crowd_slicing_enabled", True),
+                enable_aerial_slicing=getattr(settings, "dense_crowd_slicing_enabled", True),
+                aerial_confidence=getattr(settings, "dense_crowd_confidence_threshold", 0.10),
+                aerial_iou_threshold=getattr(settings, "dense_crowd_iou_threshold", 0.65),
+                slicing_trigger_max_detections=getattr(settings, "dense_crowd_slicing_trigger_max", 35),
                 device="cpu",
                 half_precision=False,
                 classes=[0],
@@ -59,7 +64,18 @@ class YOLODetector(BaseDetector):
             model_path = Path(self.config.model_path)
             target_name = model_path.name
 
-            candidate_paths = [
+            candidate_paths = []
+            # Automatically prefer fine-tuned DroneCrowd aerial head weights when available
+            if target_name in ("yolov8n.pt", "yolov8.pt", "yolo.pt", "yolov8n_dronecrowd.pt", "") or not target_name:
+                candidate_paths.extend([
+                    settings.models_dir / "yolov8n_dronecrowd.pt",
+                    Path("sentinel/data/models/yolov8n_dronecrowd.pt"),
+                    Path("data/models/yolov8n_dronecrowd.pt"),
+                    settings.base_dir / "yolov8n_dronecrowd.pt",
+                    Path("yolov8n_dronecrowd.pt"),
+                ])
+
+            candidate_paths.extend([
                 model_path,
                 settings.models_dir / target_name,
                 settings.base_dir / target_name,
@@ -68,17 +84,19 @@ class YOLODetector(BaseDetector):
                 Path("sentinel") / target_name,
                 Path("data/models") / target_name,
                 Path(target_name),
-            ]
+            ])
 
-            # If default or common YOLO weights were requested, search all known locations
-            if target_name in ("yolov8n.pt", "yolov8.pt", "yolo.pt", "") or not target_name:
-                candidate_paths.insert(1, settings.resolved_yolo_model_path)
-                candidate_paths.append(settings.models_dir / "yolov8n.pt")
-                candidate_paths.append(settings.base_dir / "yolov8n.pt")
-                candidate_paths.append(Path("sentinel/data/models/yolov8n.pt"))
-                candidate_paths.append(Path("sentinel/yolov8n.pt"))
-                candidate_paths.append(Path("data/models/yolov8n.pt"))
-                candidate_paths.append(Path("yolov8n.pt"))
+            # Fallback to base YOLOv8n weights if DroneCrowd fine-tuned weights are not present
+            if target_name in ("yolov8n.pt", "yolov8.pt", "yolo.pt", "yolov8n_dronecrowd.pt", "") or not target_name:
+                candidate_paths.extend([
+                    settings.resolved_yolo_model_path,
+                    settings.models_dir / "yolov8n.pt",
+                    settings.base_dir / "yolov8n.pt",
+                    Path("sentinel/data/models/yolov8n.pt"),
+                    Path("sentinel/yolov8n.pt"),
+                    Path("data/models/yolov8n.pt"),
+                    Path("yolov8n.pt"),
+                ])
 
             resolved_path = None
             for cp in candidate_paths:
@@ -220,14 +238,19 @@ class YOLODetector(BaseDetector):
         start_time = time.perf_counter()
 
         try:
+            inf_frame, was_low_light = self._enhance_low_light_if_needed(inf_frame)
+            full_conf = min(float(self.config.confidence_threshold), 0.16 if was_low_light else 0.18)
+            full_iou = float(self.config.iou_threshold)
+            full_imgsz = int(getattr(self.config, "full_frame_imgsz", 1280)) if max(w, h) >= 800 else 640
             # Person-only class filter (classes=[0]) dramatically accelerates CPU NMS
             kwargs = {
-                "conf": self.config.confidence_threshold,
-                "iou": self.config.iou_threshold,
-                "max_det": self.config.max_detections,
+                "conf": full_conf,
+                "iou": full_iou,
+                "max_det": int(getattr(self.config, "max_detections", 1000)),
                 "verbose": False,
                 "device": self.config.device,
                 "classes": [self.config.person_class_id],
+                "imgsz": full_imgsz,
             }
             if self.config.half_precision and self.config.device != "cpu":
                 kwargs["half"] = True
@@ -235,36 +258,51 @@ class YOLODetector(BaseDetector):
             results = self._model(inf_frame, **kwargs)
             processing_time_ms = (time.perf_counter() - start_time) * 1000.0
 
-            detections = self._parse_results(results[0], (h, w), context)
+            detections = self._parse_results(results[0], (h, w), context, conf_threshold=full_conf)
             raw_boxes_total = len(results[0].boxes) if results[0].boxes is not None else 0
             post_nms_total = len(detections)
-            is_aerial = False
+            is_sliced = False
 
-            # Adaptive aerial sliced inference fallback for high-altitude nadir drone views
-            # Activates when standard full-frame YOLO returns 0 person detections on small crowd heads
-            if len(detections) == 0 and getattr(self.config, "enable_aerial_slicing", True):
+            # High-recall multi-scale SAHI-style overlapping grid inference for elevated/dense crowds.
+            # Never stops early on moderately crowded scenes so inner crowd clusters and small heads are preserved.
+            slicing_enabled = (
+                self.config.enable_dense_slicing
+                if getattr(self.config, "enable_dense_slicing", None) is not None
+                else getattr(self.config, "enable_aerial_slicing", True)
+            )
+            trigger_max = int(getattr(self.config, "slicing_trigger_max_detections", 1000))
+            if slicing_enabled and len(detections) <= trigger_max and float(np.std(inf_frame)) >= 1.0:
                 f_num = context.frame_number if context else 0
                 logger.info(
-                    f"[DETECTION DIAGNOSTIC] Frame {f_num}: Standard YOLO returned 0 person detections "
-                    f"(raw={raw_boxes_total}, conf_thresh={self.config.confidence_threshold:.2f}). "
-                    f"Engaging adaptive aerial sliced inference for small crowd heads..."
+                    f"[DETECTION DIAGNOSTIC] Frame {f_num}: Full-frame YOLO (imgsz={full_imgsz}, conf={full_conf:.2f}, low_light={was_low_light}) "
+                    f"returned {len(detections)} detections. Engaging high-recall multi-scale sliced inference..."
                 )
-                aerial_t0 = time.perf_counter()
-                aerial_dets, tiled_raw, tiled_post_nms = self._detect_aerial_tiled(inf_frame, context)
-                if aerial_dets:
-                    detections = aerial_dets
-                    aerial_ms = (time.perf_counter() - aerial_t0) * 1000.0
-                    processing_time_ms += aerial_ms
-                    raw_boxes_total = tiled_raw
-                    post_nms_total = tiled_post_nms
-                    is_aerial = True
+                slice_t0 = time.perf_counter()
+                tiled_dets, tiled_raw, _ = self._detect_aerial_tiled(
+                    inf_frame, context, low_light_boost=was_low_light
+                )
+                if tiled_dets:
+                    slice_ms = (time.perf_counter() - slice_t0) * 1000.0
+                    processing_time_ms += slice_ms
+                    merge_iou = float(getattr(self.config, "aerial_iou_threshold", 0.45))
+                    eff_merge_score = min(float(getattr(self.config, "aerial_confidence", 0.07)), 0.06 if was_low_light else 0.07)
+                    detections = self._merge_detections_nms(
+                        detections + tiled_dets,
+                        iou_threshold=merge_iou,
+                        use_soft_nms=bool(getattr(self.config, "use_soft_nms", True)),
+                        sigma=float(getattr(self.config, "soft_nms_sigma", 0.45)),
+                        score_threshold=eff_merge_score,
+                    )
+                    raw_boxes_total += tiled_raw
+                    post_nms_total = len(detections)
+                    is_sliced = True
                     logger.info(
-                        f"[DETECTION DIAGNOSTIC] Frame {f_num}: Adaptive aerial sliced inference recovered "
-                        f"{len(detections)} person detections in {aerial_ms:.1f}ms! "
-                        f"(Raw tiled candidate boxes: {tiled_raw}, Post-NMS boxes: {tiled_post_nms})"
+                        f"[DETECTION DIAGNOSTIC] Frame {f_num}: Multi-scale sliced inference merged "
+                        f"{len(detections)} person detections in {slice_ms:.1f}ms "
+                        f"(Raw candidate boxes: {raw_boxes_total}, Post-NMS boxes: {post_nms_total})"
                     )
                 else:
-                    logger.debug(f"[DETECTION DIAGNOSTIC] Frame {f_num}: Adaptive aerial sliced inference returned 0 detections.")
+                    logger.debug(f"[DETECTION DIAGNOSTIC] Frame {f_num}: Dense-crowd sliced inference added 0 detections.")
 
             orig_h, orig_w = context.original_frame_shape if (context.original_frame_shape and context.original_frame_shape != (0, 0)) else (h, w)
 
@@ -284,7 +322,8 @@ class YOLODetector(BaseDetector):
                 pad_top=context.pad_top,
                 raw_box_count=raw_boxes_total,
                 post_nms_count=post_nms_total,
-                is_aerial_slicing=is_aerial,
+                is_aerial_slicing=is_sliced,
+                is_dense_slicing=is_sliced,
             )
 
         except InferenceError:
@@ -293,78 +332,286 @@ class YOLODetector(BaseDetector):
             logger.error(f"Inference error: {e}")
             raise InferenceError(f"Detection failed: {e}")
 
-    def _detect_aerial_tiled(self, inf_frame: np.ndarray, context: Optional[DetectionContext] = None) -> Tuple[List[Detection], int, int]:
+    @staticmethod
+    def _soft_nms_indices(
+        boxes_xywh: List[List[float]],
+        scores: List[float],
+        iou_threshold: float = 0.45,
+        sigma: float = 0.50,
+        score_threshold: float = 0.08,
+    ) -> List[int]:
+        """Gaussian Soft-NMS preserving adjacent crowd members while deduplicating overlapped tile boxes."""
+        if not boxes_xywh:
+            return []
+        b = np.asarray(boxes_xywh, dtype=np.float32)
+        x1 = b[:, 0]
+        y1 = b[:, 1]
+        x2 = b[:, 0] + b[:, 2]
+        y2 = b[:, 1] + b[:, 3]
+        areas = np.maximum(1.0, b[:, 2] * b[:, 3])
+        s = np.asarray(scores, dtype=np.float32).copy()
+        order = list(range(len(boxes_xywh)))
+        keep: List[int] = []
+        while order:
+            best_pos = int(np.argmax(s[order]))
+            i = order.pop(best_pos)
+            if s[i] < score_threshold:
+                continue
+            keep.append(i)
+            if not order:
+                break
+            rem = np.asarray(order, dtype=np.int32)
+            xx1 = np.maximum(x1[i], x1[rem])
+            yy1 = np.maximum(y1[i], y1[rem])
+            xx2 = np.minimum(x2[i], x2[rem])
+            yy2 = np.minimum(y2[i], y2[rem])
+            inter = np.maximum(0.0, xx2 - xx1) * np.maximum(0.0, yy2 - yy1)
+            iou = inter / np.maximum(1e-6, areas[i] + areas[rem] - inter)
+            weight = np.where(iou > iou_threshold, np.exp(-(iou * iou) / max(sigma, 1e-3)), 1.0)
+            s[rem] = s[rem] * weight
+            order = [int(idx) for idx, sc in zip(rem, s[rem]) if sc >= score_threshold]
+        return keep
+
+    @classmethod
+    def _merge_detections_nms(
+        cls,
+        detections: List[Detection],
+        iou_threshold: float = 0.45,
+        use_soft_nms: bool = True,
+        sigma: float = 0.50,
+        score_threshold: float = 0.08,
+    ) -> List[Detection]:
+        """Deduplicate merged multi-scale detections with Soft-NMS or hard NMS."""
+        if len(detections) <= 1:
+            return detections
+        boxes_xywh = [
+            [float(d.x1), float(d.y1), max(1.0, float(d.width)), max(1.0, float(d.height))]
+            for d in detections
+        ]
+        scores = [float(d.confidence) for d in detections]
+        if use_soft_nms:
+            kept = cls._soft_nms_indices(
+                boxes_xywh,
+                scores,
+                iou_threshold=float(iou_threshold),
+                sigma=float(sigma),
+                score_threshold=max(0.0, float(score_threshold)),
+            )
+            return [detections[i] for i in kept]
+        indices = cv2.dnn.NMSBoxes(boxes_xywh, scores, score_threshold=0.0, nms_threshold=float(iou_threshold))
+        if len(indices) == 0:
+            return []
+        return [detections[int(i)] for i in np.asarray(indices).flatten()]
+
+    def _run_grid_scale(
+        self,
+        src_img: np.ndarray,
+        nrows: int,
+        ncols: int,
+        overlap: float,
+        conf: float,
+        iou: float,
+        min_px: float,
+        scale_back_x: float = 1.0,
+        scale_back_y: float = 1.0,
+        imgsz: int = 640,
+    ) -> Tuple[List[List[float]], List[float]]:
+        """Execute batched overlapping grid YOLO inference and map boxes cleanly to target frame space."""
+        sh, sw = src_img.shape[:2]
+        if sh <= 0 or sw <= 0:
+            return [], []
+
+        tile_h = max(32, sh // nrows)
+        tile_w = max(32, sw // ncols)
+        overlap_y = max(4, int(tile_h * overlap))
+        overlap_x = max(4, int(tile_w * overlap))
+
+        tiles = []
+        meta = []
+        for r in range(nrows):
+            y1 = max(0, r * tile_h - (overlap_y if r > 0 else 0))
+            y2 = min(sh, (r + 1) * tile_h + (overlap_y if r < nrows - 1 else 0))
+            for c in range(ncols):
+                x1 = max(0, c * tile_w - (overlap_x if c > 0 else 0))
+                x2 = min(sw, (c + 1) * tile_w + (overlap_x if c < ncols - 1 else 0))
+                tiles.append(src_img[y1:y2, x1:x2])
+                meta.append((x1, y1, max(1, x2 - x1), max(1, y2 - y1)))
+
+        if not tiles:
+            return [], []
+
+        try:
+            t_results = []
+            max_det_val = int(getattr(self.config, "max_detections", 1000))
+            batch_size = 12
+            for start_idx in range(0, len(tiles), batch_size):
+                batch_tiles = tiles[start_idx:start_idx + batch_size]
+                batch_res = self._model(
+                    batch_tiles,
+                    conf=conf,
+                    iou=iou,
+                    max_det=max_det_val,
+                    classes=[self.config.person_class_id],
+                    imgsz=imgsz,
+                    verbose=False,
+                    device=self.config.device,
+                )
+                if isinstance(batch_res, (list, tuple)):
+                    t_results.extend(batch_res)
+                else:
+                    t_results.append(batch_res)
+        except Exception as e:
+            logger.warning(f"Dense-crowd tiled inference error ({nrows}x{ncols}): {e}")
+            return [], []
+
+        if not isinstance(t_results, (list, tuple)) or len(t_results) != len(tiles):
+            return [], []
+
+        min_ar = float(getattr(self.config, "min_aspect_ratio", 0.12))
+        max_ar = float(getattr(self.config, "max_aspect_ratio", 2.80))
+        max_tile_ratio = float(getattr(self.config, "max_tile_box_ratio", 0.55))
+        max_area_ratio = float(getattr(self.config, "max_frame_area_ratio", 0.025))
+        src_area = float(sh * sw)
+
+        out_boxes: List[List[float]] = []
+        out_scores: List[float] = []
+        for (ox, oy, tw_actual, th_actual), tr in zip(meta, t_results):
+            if getattr(tr, "boxes", None) is None or len(tr.boxes) == 0:
+                continue
+            b_arr = tr.boxes.xyxy.cpu().numpy()
+            s_arr = tr.boxes.conf.cpu().numpy()
+            for box, score in zip(b_arr, s_arr):
+                bw = float(box[2] - box[0])
+                bh = float(box[3] - box[1])
+                if bw < min_px or bh < min_px:
+                    continue
+                ar = bw / bh
+                if not (min_ar <= ar <= max_ar):
+                    continue
+                # Filter out tile-spanning background blobs (boats/roofs/multi-crowd patches)
+                if bw > max_tile_ratio * tw_actual and bh > max_tile_ratio * th_actual:
+                    continue
+                if (bw * bh) > max_area_ratio * src_area:
+                    continue
+                out_boxes.append([
+                    float(box[0] + ox) * scale_back_x,
+                    float(box[1] + oy) * scale_back_y,
+                    bw * scale_back_x,
+                    bh * scale_back_y,
+                ])
+                out_scores.append(float(score))
+
+        return out_boxes, out_scores
+
+    def _enhance_low_light_if_needed(self, frame_bgr: np.ndarray) -> Tuple[np.ndarray, bool]:
+        """Apply fast adaptive gamma + LAB CLAHE contrast lift only on dim/night rally frames."""
+        if not bool(getattr(self.config, "auto_low_light_enhance", True)):
+            return frame_bgr, False
+        try:
+            probe = cv2.resize(frame_bgr, (160, 90), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(probe, cv2.COLOR_BGR2GRAY)
+            mean_luma = float(np.mean(gray))
+            p25_luma = float(np.percentile(gray, 25))
+            luma_thresh = float(getattr(self.config, "low_light_luma_threshold", 95.0))
+            if mean_luma >= luma_thresh and p25_luma >= 52.0:
+                return frame_bgr, False
+
+            gamma = 1.45 if (mean_luma < 75.0 or p25_luma < 35.0) else 1.22
+            inv_gamma = 1.0 / gamma
+            lut = np.array([((i / 255.0) ** inv_gamma) * 255.0 for i in range(256)], dtype=np.uint8)
+            lifted = cv2.LUT(frame_bgr, lut)
+            lab = cv2.cvtColor(lifted, cv2.COLOR_BGR2LAB)
+            l_ch, a_ch, b_ch = cv2.split(lab)
+            l_ch = cv2.createCLAHE(clipLimit=2.6, tileGridSize=(8, 8)).apply(l_ch)
+            enhanced = cv2.cvtColor(cv2.merge((l_ch, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+            return enhanced, True
+        except Exception:
+            return frame_bgr, False
+
+    def _detect_aerial_tiled(
+        self,
+        inf_frame: np.ndarray,
+        context: Optional[DetectionContext] = None,
+        low_light_boost: bool = False,
+    ) -> Tuple[List[Detection], int, int]:
         """
-        Executes lightweight, CPU-friendly sliced inference (SAHI-style) across aerial drone frames.
-        Magnifies small top-down heads into YOLO's receptive field to overcome standard COCO scale limitations.
+        Executes high-recall multi-scale SAHI-style overlapping grid inference for elevated surveillance camera frames.
+        Combines coarse overlapping grids, fine high-density crowd patches, and scaled-pyramid grids so small
+        top-down heads and densely packed crowd clusters are captured cleanly.
         Returns: (detections: List[Detection], raw_candidate_boxes: int, post_nms_boxes: int).
         """
         h, w = inf_frame.shape[:2]
         if h <= 0 or w <= 0:
             return [], 0, 0
 
-        # Determine optimal grid size based on aspect ratio and resolution
+        overlap = max(0.25, float(getattr(self.config, "aerial_overlap", 0.28)))
+        base_slice_conf = float(getattr(self.config, "aerial_confidence", 0.07))
+        slice_conf = min(base_slice_conf, 0.06) if low_light_boost else base_slice_conf
+        slice_iou = float(getattr(self.config, "aerial_iou_threshold", 0.45))
+        coarse_conf = min(float(self.config.confidence_threshold), 0.14 if low_light_boost else 0.16)
+
+        all_boxes: List[List[float]] = []
+        all_scores: List[float] = []
+
+        # 1. Coarse overlapping 3x3 grid for mid-range & cross-boundary subjects
+        b_coarse, s_coarse = self._run_grid_scale(
+            inf_frame, nrows=3, ncols=3, overlap=overlap, conf=coarse_conf, iou=slice_iou, min_px=4.0, imgsz=640
+        )
+        all_boxes.extend(b_coarse)
+        all_scores.extend(s_coarse)
+
+        # 2. High-resolution fine overlapping grid (6x9 on HD/FHD, or configured 4x6 on smaller frames)
         if w >= 1000:
-            nrows, ncols = 4, 6
+            fine_rows, fine_cols, fine_min_px = 6, 9, 3.0
         else:
-            nrows = max(2, getattr(self.config, "aerial_tile_rows", 4))
-            ncols = max(2, getattr(self.config, "aerial_tile_cols", 6))
+            fine_rows = max(2, getattr(self.config, "aerial_tile_rows", 4))
+            fine_cols = max(2, getattr(self.config, "aerial_tile_cols", 6))
+            fine_min_px = 2.0
 
-        tile_h = max(32, h // nrows)
-        tile_w = max(32, w // ncols)
-        overlap = float(getattr(self.config, "aerial_overlap", 0.20))
-        overlap_y = max(4, int(tile_h * overlap))
-        overlap_x = max(4, int(tile_w * overlap))
+        b_fine, s_fine = self._run_grid_scale(
+            inf_frame, nrows=fine_rows, ncols=fine_cols, overlap=overlap, conf=slice_conf, iou=slice_iou, min_px=fine_min_px, imgsz=640
+        )
+        all_boxes.extend(b_fine)
+        all_scores.extend(s_fine)
 
-        tiles = []
-        offsets = []
-        for r in range(nrows):
-            y1 = max(0, r * tile_h - (overlap_y if r > 0 else 0))
-            y2 = min(h, (r + 1) * tile_h + (overlap_y if r < nrows - 1 else 0))
-            for c in range(ncols):
-                x1 = max(0, c * tile_w - (overlap_x if c > 0 else 0))
-                x2 = min(w, (c + 1) * tile_w + (overlap_x if c < ncols - 1 else 0))
-                tiles.append(inf_frame[y1:y2, x1:x2])
-                offsets.append((x1, y1))
-
-        if not tiles:
-            return [], 0, 0
-
-        aerial_conf = float(getattr(self.config, "aerial_confidence", 0.08))
-        aerial_iou = float(getattr(self.config, "aerial_iou_threshold", 0.60))
-        try:
-            t_results = self._model(
-                tiles,
-                conf=aerial_conf,
-                iou=aerial_iou,
-                classes=[self.config.person_class_id],
-                verbose=False,
-                device=self.config.device,
+        # 3. Scaled-pyramid 4x6 grid at 640px effective width to catch densely clustered top-down heads
+        if w >= 800:
+            pyr_w = 640
+            pyr_h = max(32, int(round(h * (pyr_w / float(w)))))
+            pyr_img = cv2.resize(inf_frame, (pyr_w, pyr_h), interpolation=cv2.INTER_AREA)
+            b_pyr, s_pyr = self._run_grid_scale(
+                pyr_img,
+                nrows=max(2, getattr(self.config, "aerial_tile_rows", 4)),
+                ncols=max(2, getattr(self.config, "aerial_tile_cols", 6)),
+                overlap=overlap,
+                conf=slice_conf,
+                iou=slice_iou,
+                min_px=2.0,
+                scale_back_x=float(w) / float(pyr_w),
+                scale_back_y=float(h) / float(pyr_h),
+                imgsz=640,
             )
-        except Exception as e:
-            logger.warning(f"Aerial tiled inference error: {e}")
-            return [], 0, 0
-
-        all_boxes = []
-        all_scores = []
-        for (ox, oy), tr in zip(offsets, t_results):
-            if tr.boxes is not None and len(tr.boxes) > 0:
-                b = tr.boxes.xyxy.cpu().numpy()
-                s = tr.boxes.conf.cpu().numpy()
-                for box, score in zip(b, s):
-                    bw = float(box[2] - box[0])
-                    bh = float(box[3] - box[1])
-                    if bw > 2.0 and bh > 2.0:
-                        all_boxes.append([int(box[0] + ox), int(box[1] + oy), int(bw), int(bh)])
-                        all_scores.append(float(score))
+            all_boxes.extend(b_pyr)
+            all_scores.extend(s_pyr)
 
         raw_cnt = len(all_boxes)
         if not all_boxes:
             return [], 0, 0
 
-        # Global NMS to deduplicate boxes across overlapping tile boundaries
-        indices = cv2.dnn.NMSBoxes(all_boxes, all_scores, aerial_conf, aerial_iou)
-        post_nms_cnt = len(indices) if len(indices) > 0 else 0
+        # Global Soft-NMS / NMS across multi-scale overlapping tile boundaries
+        if bool(getattr(self.config, "use_soft_nms", True)):
+            kept_indices = self._soft_nms_indices(
+                all_boxes,
+                all_scores,
+                iou_threshold=slice_iou,
+                sigma=float(getattr(self.config, "soft_nms_sigma", 0.45)),
+                score_threshold=slice_conf,
+            )
+        else:
+            indices = cv2.dnn.NMSBoxes(all_boxes, all_scores, slice_conf, slice_iou)
+            kept_indices = [int(i) for i in np.asarray(indices).flatten()] if len(indices) > 0 else []
+
+        post_nms_cnt = len(kept_indices)
         if post_nms_cnt == 0:
             return [], raw_cnt, 0
 
@@ -394,7 +641,7 @@ class YOLODetector(BaseDetector):
                     scale_y = h / float(orig_h)
 
         detections = []
-        for idx in indices.flatten():
+        for idx in kept_indices:
             bx, by, bw, bh = all_boxes[idx]
             conf_val = float(all_scores[idx])
             x1_raw, y1_raw = float(bx), float(by)
@@ -428,7 +675,13 @@ class YOLODetector(BaseDetector):
 
         return detections, raw_cnt, post_nms_cnt
 
-    def _parse_results(self, result, frame_shape: tuple, context: Optional[DetectionContext] = None) -> List[Detection]:
+    def _parse_results(
+        self,
+        result,
+        frame_shape: tuple,
+        context: Optional[DetectionContext] = None,
+        conf_threshold: Optional[float] = None,
+    ) -> List[Detection]:
         """Parses raw YOLO detection boxes and maps coordinates back to original frame space."""
         detections = []
 
@@ -477,12 +730,14 @@ class YOLODetector(BaseDetector):
         dropped_conf = 0
         dropped_degenerate = 0
 
+        eff_conf = float(conf_threshold) if conf_threshold is not None else float(self.config.confidence_threshold)
+
         for i, (box, conf, cls_id) in enumerate(zip(boxes, confidences, class_ids)):
             if cls_id != self.config.person_class_id:
                 dropped_class += 1
                 continue
 
-            if conf < self.config.confidence_threshold:
+            if conf < eff_conf:
                 dropped_conf += 1
                 continue
 
@@ -526,7 +781,7 @@ class YOLODetector(BaseDetector):
             logger.debug(
                 f"[DETECTION DIAGNOSTIC] Frame {f_num}: Parse raw boxes={num_boxes}, "
                 f"person_class_matches={num_boxes - dropped_class}, "
-                f"dropped_conf={dropped_conf} (<{self.config.confidence_threshold:.2f}), "
+                f"dropped_conf={dropped_conf} (<{eff_conf:.2f}), "
                 f"dropped_degenerate={dropped_degenerate}, output_detections={len(detections)}"
             )
 

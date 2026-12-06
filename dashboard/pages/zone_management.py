@@ -11,7 +11,7 @@ for _p_dir in [str(_ws_root), str(_st_root)]:
 """Area & Zone Calibration Management Page for SENTINEL Dashboard.
 
 Provides interactive ground surface area calibration (Direct, 2-Point Reference Distance Scale,
-Drone Altitude AGL GSD, Homography), dynamic safety threshold tuning, and zero-latency persistence.
+Surveillance Camera Mount Height GSD, Homography), dynamic safety threshold tuning, and zero-latency persistence.
 """
 
 from typing import Dict, Any, List, Optional, Tuple
@@ -261,7 +261,7 @@ def render_zone_management_page(render_header_bar_fn=None):
                 options=[
                     "Direct Area Input (m²)",
                     "2-Point Distance Scale (px -> m)",
-                    "Drone Altitude AGL & Optics GSD",
+                    "Surveillance Camera Mount Height & Optics GSD",
                 ],
                 horizontal=True,
                 key="calib_method_radio",
@@ -286,13 +286,13 @@ def render_zone_management_page(render_header_bar_fn=None):
                 px_h = st.number_input("Zone Pixel Height", value=150.0, min_value=10.0, step=10.0, key="calib_px_h")
                 calib_computed_area = round((px_w * scale_factor) * (px_h * scale_factor), 1)
 
-            elif calib_method == "Drone Altitude AGL & Optics GSD":
-                st.info("🛰️ Drone Optical GSD: Computes physical area from drone barometer altitude and camera FOV.")
+            elif calib_method == "Surveillance Camera Mount Height & Optics GSD":
+                st.info("📹 Surveillance Camera Optical GSD: Computes physical ground area from elevated mount height, camera tilt, and lens FOV.")
                 alt_c1, alt_c2 = st.columns(2)
                 with alt_c1:
-                    drone_agl = st.number_input("Drone Altitude AGL (m)", value=32.4, min_value=5.0, max_value=120.0, step=1.0, key="calib_drone_alt")
+                    drone_agl = st.number_input("Camera Mount Height (m)", value=12.0, min_value=3.0, max_value=60.0, step=0.5, key="calib_drone_alt")
                 with alt_c2:
-                    gimbal_deg = st.selectbox("Gimbal Pitch", options=[-90.0, -75.0, -60.0, -45.0], index=0, key="calib_gimbal_pitch")
+                    gimbal_deg = st.selectbox("Camera Tilt Angle (°)", options=[-35.0, -45.0, -25.0, -60.0, -90.0], index=0, key="calib_gimbal_pitch")
 
                 gsd_res = GroundResolutionCalculator.calculate_gsd(drone_agl, gimbal_pitch_deg=gimbal_deg)
                 st.caption(f"Ground Footprint: **{gsd_res.ground_footprint_width_m:.1f}m × {gsd_res.ground_footprint_height_m:.1f}m** | GSD: **{gsd_res.meters_per_pixel_x*100:.2f} cm/px**")

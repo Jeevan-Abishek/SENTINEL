@@ -360,3 +360,51 @@ class TestTrackerWithValidation:
         assert len(validated) == 1
         assert validated[0].is_validated is True
 
+    def test_elevated_surveillance_dense_crowd_tracking_and_fp_filtering(self):
+        """Verify elevated surveillance defaults preserve dense crowd tracks while filtering FPs."""
+        cfg = TrackerConfig()  # Default elevated surveillance config
+        assert cfg.validation_enabled is True
+        assert cfg.track_thresh <= 0.12
+        assert cfg.match_thresh <= 0.30
+        assert cfg.max_aspect_ratio == 2.2
+
+        tracker = Tracker(cfg)
+        tracker.initialize()
+
+        # Simulate 120 dense crowd detections (conf 0.10 - 0.35) + 2 false positives (wide railing + tiny speckle)
+        detections = []
+        for idx in range(120):
+            col = idx % 15
+            row = idx // 15
+            x1 = 20.0 + col * 38.0
+            y1 = 30.0 + row * 40.0
+            detections.append(
+                Detection(
+                    bbox=[x1, y1, x1 + 18.0, y1 + 32.0],
+                    confidence=0.10 + (idx % 5) * 0.04,
+                    class_id=0,
+                    class_name="person",
+                )
+            )
+        # Wide horizontal false positive (w=120, h=20 -> aspect_ratio=6.0 > 2.2)
+        detections.append(Detection(bbox=[10.0, 10.0, 130.0, 30.0], confidence=0.55, class_id=0, class_name="person"))
+        # Tiny speckle false positive (w=3, h=3 -> area=9 < 12)
+        detections.append(Detection(bbox=[5.0, 5.0, 8.0, 8.0], confidence=0.55, class_id=0, class_name="person"))
+
+        for f_idx in range(3):
+            dx = f_idx * 2.0
+            moved = [
+                Detection(
+                    bbox=[d.x1 + dx, d.y1, d.x2 + dx, d.y2],
+                    confidence=d.confidence,
+                    class_id=0,
+                    class_name="person",
+                )
+                for d in detections
+            ]
+            res = tracker.update(DetectionResult(detections=moved, frame_number=f_idx))
+
+        assert res.num_validated_tracks == 120
+        assert res.rejected_count == 2
+
+

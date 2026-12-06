@@ -20,7 +20,7 @@ class Tracker:
     """
     Second-Stage Tracking, Validation & Appearance Re-ID Engine for SENTINEL.
     Combines high-efficiency multi-object tracking (ByteTrack / pure NumPy fallback)
-    with aerial drone geometric sanity checks, temporal validation, and Appearance Re-ID.
+    with elevated surveillance camera geometric sanity checks, temporal validation, and Appearance Re-ID.
     """
 
     def __init__(self, config: Optional[TrackerConfig] = None):
@@ -28,14 +28,14 @@ class Tracker:
         self.bytetracker = create_tracker(self.config)
         min_conf = getattr(self.config, "min_confidence", None)
         if min_conf is None:
-            min_conf = min(0.15, getattr(self.config, "track_thresh", 0.15))
+            min_conf = min(0.06, getattr(self.config, "track_thresh", 0.06))
         self.validator = SecondStageValidator(
             ValidationConfig(
-                min_hits=getattr(self.config, "min_hits", 3),
+                min_hits=getattr(self.config, "min_hits", 1),
                 min_box_area=getattr(self.config, "min_box_area", 10.0),
-                max_box_area=getattr(self.config, "max_box_area", 500000.0),
-                min_aspect_ratio=getattr(self.config, "min_aspect_ratio", 0.15),
-                max_aspect_ratio=getattr(self.config, "max_aspect_ratio", 3.5),
+                max_box_area=getattr(self.config, "max_box_area", 250000.0),
+                min_aspect_ratio=getattr(self.config, "min_aspect_ratio", 0.12),
+                max_aspect_ratio=getattr(self.config, "max_aspect_ratio", 2.8),
                 max_velocity_jump=getattr(self.config, "max_velocity_jump", 150.0),
                 min_confidence=min_conf,
                 enabled=getattr(self.config, "validation_enabled", True),

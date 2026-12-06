@@ -13,14 +13,14 @@ from app.tracking.models import TrackedPerson, TrackerConfig
 
 
 class ValidationConfig(BaseModel):
-    """Configuration for second-stage track candidate validation."""
-    min_hits: int = Field(default=3, ge=1, description="Minimum consecutive hits for temporal confirmation")
+    """Configuration for second-stage track candidate validation (elevated surveillance camera)."""
+    min_hits: int = Field(default=1, ge=1, description="Minimum consecutive hits for temporal confirmation")
     min_box_area: float = Field(default=10.0, ge=0.0, description="Minimum box area in px^2 to reject noise/dust")
-    max_box_area: float = Field(default=500000.0, description="Maximum box area in px^2 to reject glare/artifacts")
-    min_aspect_ratio: float = Field(default=0.15, description="Minimum w/h aspect ratio for aerial person view")
-    max_aspect_ratio: float = Field(default=3.5, description="Maximum w/h aspect ratio for aerial person view")
+    max_box_area: float = Field(default=250000.0, description="Maximum box area in px^2 to reject glare/artifacts")
+    min_aspect_ratio: float = Field(default=0.12, description="Minimum w/h aspect ratio for elevated surveillance person view")
+    max_aspect_ratio: float = Field(default=2.8, description="Maximum w/h aspect ratio for elevated surveillance person view")
     max_velocity_jump: float = Field(default=150.0, description="Maximum centroid displacement per frame (px)")
-    min_confidence: float = Field(default=0.15, ge=0.0, le=1.0, description="Minimum confidence for validated track")
+    min_confidence: float = Field(default=0.06, ge=0.0, le=1.0, description="Minimum confidence for validated track")
     enabled: bool = Field(default=True, description="Enable or disable second-stage validation filter")
 
 
@@ -40,7 +40,7 @@ class SecondStageValidator:
     """
     Second-Stage Scanner validating YOLO person track candidates.
     Applies temporal confirmation, bounding box geometric sanity checks,
-    and motion outlier gating for aerial drone perspectives.
+    and motion outlier gating for elevated/angled surveillance camera perspectives.
     """
 
     def __init__(self, config: Optional[ValidationConfig] = None):
@@ -48,7 +48,7 @@ class SecondStageValidator:
 
     def validate_track(self, track: TrackedPerson) -> Tuple[bool, str]:
         """
-        Validates an individual track against drone surveillance criteria.
+        Validates an individual track against surveillance camera criteria.
         Returns (is_valid: bool, reason: str).
         """
         if not self.config.enabled:

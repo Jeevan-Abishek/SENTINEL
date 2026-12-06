@@ -41,8 +41,11 @@ class TestSettings:
             secret_key="test-secret-key"
         )
         
-        assert settings.default_confidence_threshold == 0.5
-        assert settings.default_iou_threshold == 0.45
+        assert settings.default_confidence_threshold == 0.25
+        assert settings.default_iou_threshold == 0.55
+        assert settings.dense_crowd_slicing_enabled is True
+        assert settings.camera_mount_height_m == 12.0
+        assert settings.camera_tilt_deg == -35.0
         assert settings.frame_skip == 1
         assert settings.processing_width == 640
         assert settings.processing_height == 640
@@ -65,7 +68,10 @@ class TestSettings:
         
         assert settings.tracker_type == "bytetrack"
         assert settings.track_buffer == 30
-        assert settings.match_threshold == 0.8
+        assert settings.track_thresh == 0.10
+        assert settings.match_threshold == 0.25
+        assert settings.min_hits == 2
+        assert settings.max_aspect_ratio == 2.2
     
     def test_risk_engine_config(self):
         settings = Settings(

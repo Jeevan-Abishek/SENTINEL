@@ -48,7 +48,7 @@ DEFAULT_GLOBAL_RISK = {
         {"name": "Bottleneck Index", "value": 0.24, "weight": 0.15, "score": 20.0, "threshold_warning": 0.50, "threshold_critical": 0.75},
     ],
     "recommended_actions": [
-        "Normal automated drone surveillance active",
+        "Normal automated surveillance camera monitoring active",
         "Monitor South Egress corridor during peak exit transition",
     ],
     "created_at": datetime.now(),

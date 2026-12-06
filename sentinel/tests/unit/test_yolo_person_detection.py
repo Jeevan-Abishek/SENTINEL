@@ -113,6 +113,7 @@ class TestYOLOPersonDetectorInference:
             model_path=str(settings.resolved_yolo_model_path),
             confidence_threshold=0.35,
             iou_threshold=0.45,
+            enable_dense_slicing=False,
             device="cpu",
             classes=[0],
         )

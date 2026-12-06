@@ -37,15 +37,23 @@ def _load_cached_detector(model_path: str) -> YOLOPersonDetector:
     """Cache YOLO detector instance across Streamlit reruns to eliminate reload latency."""
     cfg = DetectorConfig(
         model_path=model_path,
-        confidence_threshold=0.35,
+        confidence_threshold=0.18,
         iou_threshold=0.45,
         device="cpu",
+        max_detections=1000,
         classes=[0],
+        full_frame_imgsz=1280,
+        enable_dense_slicing=True,
         enable_aerial_slicing=True,
         aerial_confidence=0.08,
-        aerial_iou_threshold=0.60,
+        aerial_iou_threshold=0.45,
         aerial_tile_rows=4,
         aerial_tile_cols=6,
+        aerial_overlap=0.28,
+        slicing_trigger_max_detections=1000,
+        min_aspect_ratio=0.12,
+        max_aspect_ratio=2.80,
+        use_soft_nms=True,
     )
     detector = YOLOPersonDetector(cfg)
     detector.load_model()
@@ -71,7 +79,7 @@ def render_person_detection_page():
     with c1:
         with st.container(border=True):
             st.subheader("⚙️ Detector Gating & Parameters")
-            current_conf = float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.50)))
+            current_conf = float(st.session_state.get("detection_confidence", getattr(settings, "default_confidence_threshold", 0.18)))
             current_iou = float(st.session_state.get("detection_iou", getattr(settings, "default_iou_threshold", 0.45)))
 
             conf = st.slider(
@@ -81,7 +89,7 @@ def render_person_detection_page():
                 value=max(0.05, min(0.95, current_conf)),
                 step=0.05,
                 key="det_page_conf_slider",
-                help="Minimum confidence required to classify an object as a person candidate.",
+                help="Minimum confidence required for full-frame person candidates (lower values preserve occluded people in dense crowds).",
             )
             iou = st.slider(
                 "IoU Non-Maximum Suppression (NMS)",
@@ -90,20 +98,20 @@ def render_person_detection_page():
                 value=current_iou,
                 step=0.05,
                 key="det_page_iou_slider",
-                help="Intersection-over-Union threshold for merging overlapping bounding boxes.",
+                help="Soft-NMS IoU threshold for merging overlapping multi-scale boxes (0.45 preserves overlapping crowd members).",
             )
             aerial_slicing = st.toggle(
-                "Adaptive Aerial Slicing (Dense Nadir Crowd)",
+                "Multi-Scale Overlapping Slicing (Surveillance Camera View)",
                 value=True,
-                help="Enables sub-patch tiling (4x6 grid) with intra-tile NMS to detect small, tightly packed top-down crowd heads.",
+                help="Enables multi-scale SAHI-style overlapping grids merged with Soft-NMS to detect distant and tightly clustered people.",
             )
             aerial_iou = st.slider(
-                "Dense Crowd NMS IoU Threshold",
+                "Dense Crowd Soft-NMS IoU Threshold",
                 min_value=0.30,
                 max_value=0.85,
-                value=0.60,
+                value=0.45,
                 step=0.05,
-                help="Higher values (0.60-0.70) prevent adjacent touching heads in dense crowds from being suppressed.",
+                help="Soft-NMS decay threshold across overlapping multi-scale tiles (0.45–0.55).",
             )
             st.session_state.detection_confidence = conf
             st.session_state.detection_iou = iou
@@ -130,12 +138,29 @@ def render_person_detection_page():
     with st.container(border=True):
         st.subheader("🎯 Real-Time Detection & Footprint Extraction Benchmark")
 
-        # Discover demo video
-        video_path = str(settings.sample_videos_dir / "demo_drone_crowd.mp4")
-        if not Path(video_path).exists():
-            alt_path = Path("sentinel/data/sample_videos/demo_drone_crowd.mp4")
-            if alt_path.exists():
-                video_path = str(alt_path)
+        # Discover available surveillance footage
+        sample_candidates = []
+        for search_dir in [
+            settings.sample_videos_dir,
+            Path("data/sample_videos"),
+            Path("sentinel/data/sample_videos"),
+            settings.base_dir / "data" / "dronecrowd" / "sample_clips",
+            Path("sentinel/data/dronecrowd/sample_clips"),
+        ]:
+            if search_dir.exists():
+                for vp in search_dir.rglob("*.mp4"):
+                    if not any(s.name == vp.name for s in sample_candidates):
+                        sample_candidates.append(vp)
+        sample_candidates = sorted(sample_candidates, key=lambda p: p.name)
+        if sample_candidates:
+            sel_vid = st.selectbox(
+                "Select Sample Surveillance Footage",
+                [p.name for p in sample_candidates],
+                key="det_page_video_selector",
+            )
+            video_path = str(next(p for p in sample_candidates if p.name == sel_vid))
+        else:
+            video_path = str(settings.sample_videos_dir / "demo_drone_crowd.mp4")
 
         if Path(video_path).exists():
             cap = cv2.VideoCapture(video_path)
@@ -156,20 +181,29 @@ def render_person_detection_page():
             cap.release()
 
             if ret and frame is not None:
-                # Downscale for CPU preview
+                # Preview at 640px width while running multi-scale inference at up to 1280px width
                 h, w = frame.shape[:2]
                 target_w = 640
                 scale = target_w / float(w)
                 target_h = max(1, int(round(h * scale)))
                 display_frame = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_AREA)
 
+                inf_w = max(target_w, 1280)
+                if w > inf_w:
+                    inf_scale = float(inf_w) / float(w)
+                    inf_frame = cv2.resize(frame, (inf_w, max(1, int(round(h * inf_scale)))), interpolation=cv2.INTER_AREA)
+                else:
+                    inf_frame = frame
+
                 # Initialize and run detector with cached weights
                 detector = _load_cached_detector(str(settings.resolved_yolo_model_path))
                 detector.config.confidence_threshold = conf
                 detector.config.iou_threshold = iou
+                detector.config.enable_dense_slicing = aerial_slicing
                 detector.config.enable_aerial_slicing = aerial_slicing
                 detector.config.aerial_iou_threshold = aerial_iou
                 detector.config.aerial_confidence = min(conf, 0.08)
+                detector.config.slicing_trigger_max_detections = 1000
 
                 det_ctx = DetectionContext(
                     frame_number=frame_idx,
@@ -178,7 +212,7 @@ def render_person_detection_page():
                 )
 
                 t0 = time.perf_counter()
-                det_result = detector.detect(display_frame, det_ctx)
+                det_result = detector.detect(inf_frame, det_ctx)
                 proc_time_ms = (time.perf_counter() - t0) * 1000.0
 
                 # Render annotations
@@ -212,7 +246,7 @@ def render_person_detection_page():
                     f"🔍 **Pipeline Diagnostic**: Raw Candidate Boxes: **{raw_cnt}** &bull; "
                     f"Post-NMS Filtered Boxes: **{post_nms}** &bull; "
                     f"Final Detected People: **{det_result.person_count}** "
-                    f"(Adaptive Aerial Slicing: **{'ACTIVE (4x6 Grid)' if slicing_active else 'OFF (Full-Frame)'}**)"
+                    f"(Dense-Crowd Slicing: **{'ACTIVE (Full + 4x6 Grid)' if slicing_active else 'OFF (Full-Frame)'}**)"
                 )
 
                 st.image(

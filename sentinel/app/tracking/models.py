@@ -89,7 +89,7 @@ class Track(BaseModel):
 
     @property
     def aspect_ratio(self) -> float:
-        """Width / Height ratio (crucial for drone top-down filtering)."""
+        """Width / Height ratio (crucial for elevated surveillance camera pedestrian filtering)."""
         h = self.height
         return (self.width / h) if h > 0.0 else 0.0
 
@@ -189,16 +189,16 @@ class TrackResult(BaseModel):
 @dataclass
 class TrackerConfig:
     tracker_type: str = "bytetrack"  # "bytetrack", "lightweight", or "botsort"
-    track_thresh: float = 0.5
+    track_thresh: float = 0.06
     track_buffer: int = 30
-    match_thresh: float = 0.8
+    match_thresh: float = 0.20
     min_box_area: float = 10.0
-    max_box_area: float = 500000.0
-    min_aspect_ratio: float = 0.15
-    max_aspect_ratio: float = 3.5
-    min_hits: int = 3
+    max_box_area: float = 250000.0
+    min_aspect_ratio: float = 0.12
+    max_aspect_ratio: float = 2.8
+    min_hits: int = 1
     max_velocity_jump: float = 150.0
-    min_confidence: float = 0.15
+    min_confidence: float = 0.06
     validation_enabled: bool = True
     mot20: bool = False
     frame_rate: int = 30
@@ -211,9 +211,9 @@ class TrackerConfig:
     reid_max_gallery_size: int = 200
 
     # ByteTrack specific
-    high_thresh: float = 0.6
-    low_thresh: float = 0.1
-    new_track_thresh: float = 0.7
+    high_thresh: float = 0.20
+    low_thresh: float = 0.05
+    new_track_thresh: float = 0.08
 
 
 @dataclass

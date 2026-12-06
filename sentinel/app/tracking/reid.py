@@ -1,7 +1,7 @@
 """
 SENTINEL — Appearance Re-Identification (Re-ID) Module
 Fast, lightweight appearance feature extraction, signature gallery management,
-and cosine similarity matching for drone surveillance.
+and cosine similarity matching for surveillance camera monitoring.
 
 Optimized for low-RAM CPU execution (~145 MB target):
   - Normalized multi-space color histograms (HSV + Lab) with spatial stripe partitioning.

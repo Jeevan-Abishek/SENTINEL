@@ -43,7 +43,7 @@ class SampleVideoItem(BaseModel):
 
 @router.post("/upload", response_model=VideoMetadataResponse, status_code=status.HTTP_201_CREATED)
 async def upload_video(file: UploadFile = File(...)):
-    """Upload and validate drone video footage for processing."""
+    """Upload and validate surveillance camera video footage for processing."""
     if not is_supported_video_format(file.filename):
         raise HTTPException(
             status_code=400,
@@ -106,7 +106,7 @@ async def get_video_info(path: str):
 
 @router.get("/samples", response_model=List[SampleVideoItem])
 async def list_sample_videos():
-    """List available sample drone video recordings."""
+    """List available sample surveillance camera video recordings."""
     sample_dir = get_sample_dir()
     sample_dir.mkdir(parents=True, exist_ok=True)
     samples = []

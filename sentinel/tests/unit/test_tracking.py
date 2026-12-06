@@ -62,9 +62,11 @@ class TestTrackerConfig:
     def test_default_config(self):
         config = TrackerConfig()
         assert config.tracker_type == "bytetrack"
-        assert config.track_thresh == 0.5
+        assert config.track_thresh == 0.10
         assert config.track_buffer == 30
-        assert config.match_thresh == 0.8
+        assert config.match_thresh == 0.25
+        assert config.min_hits == 2
+        assert config.max_aspect_ratio == 2.2
 
     def test_custom_config(self):
         config = TrackerConfig(
